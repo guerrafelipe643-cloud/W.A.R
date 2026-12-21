@@ -1,6 +1,7 @@
 import argparse
 import gc
 import math
+import os
 import time
 import torch
 import torch.nn as nn
@@ -12,7 +13,7 @@ from transformers import AutoTokenizer
 CHECKPOINT_PATH = "models/WAR_receptor.pt"
 
 TOKENIZER_NAME = "Qwen/Qwen2.5-1.5B"
-DEVICE = torch.device("cpu")
+DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 PRECISION = "bf16"
 
@@ -21,7 +22,15 @@ CONTEXT_LENGTH = 2048
 N_HEADS = 12
 N_BLOCKS = 20
 VOCAB_SIZE = 151665
-NUM_THREADS = 6
+NUM_THREADS = max(1, min(6, (os.cpu_count() or 4)))
+
+SYSTEM_PROMPT_EN = (
+    "You are W.A.R., a helpful, honest, and concise AI assistant created by A.Dynamics."
+)
+SYSTEM_PROMPT_BILINGUAL = (
+    "Você é o W.A.R., um assistente de IA open-source, claro, honesto e prestativo "
+    "criado por Felipe (A.Dynamics). Responda no mesmo idioma do usuário."
+)
 
 
 def rotate_half(x):
@@ -186,6 +195,40 @@ class GPT(nn.Module):
         return self.lm_head(x[:, -1:, :])
 
 
+def get_special_token_ids(tokenizer):
+    eos_id = tokenizer.eos_token_id if tokenizer.eos_token_id is not None else 151643
+    im_start_id = tokenizer.convert_tokens_to_ids("<|im_start|>")
+    if im_start_id is None or im_start_id == tokenizer.unk_token_id:
+        im_start_id = 151644
+    im_end_id = tokenizer.convert_tokens_to_ids("<|im_end|>")
+    if im_end_id is None or im_end_id == tokenizer.unk_token_id:
+        im_end_id = 151645
+    nl_ids = tokenizer.encode("\n", add_special_tokens=False)
+    return eos_id, im_start_id, im_end_id, nl_ids
+
+
+def encode_chatml(tokenizer, messages, im_start_id, im_end_id, nl_ids, add_assistant_prefix=True):
+    ids = []
+    for msg in messages:
+        ids.append(im_start_id)
+        ids.extend(tokenizer.encode(f"{msg['role']}\n", add_special_tokens=False))
+        ids.extend(tokenizer.encode(msg["content"], add_special_tokens=False))
+        ids.append(im_end_id)
+        ids.extend(nl_ids)
+    if add_assistant_prefix:
+        ids.append(im_start_id)
+        ids.extend(tokenizer.encode("assistant\n", add_special_tokens=False))
+    return ids
+
+
+def common_prefix_len(a, b):
+    limit = min(len(a), len(b))
+    i = 0
+    while i < limit and a[i] == b[i]:
+        i += 1
+    return i
+
+
 def load_war_model(
     checkpoint_path=CHECKPOINT_PATH,
     precision=PRECISION,
@@ -195,24 +238,23 @@ def load_war_model(
 ):
     precision = precision.lower()
     if precision not in ("fp32", "bf16", "fp16", "int8"):
-        raise ValueError(f"Precisão inválida: {precision}. Use fp32, bf16, fp16 ou int8.")
+        raise ValueError(f"Invalid precision: {precision}. Use fp32, bf16, fp16 or int8.")
 
-    torch.set_num_threads(num_threads)
-    try:
-        torch.set_num_interop_threads(2)
-    except RuntimeError:
-        pass
+    device = torch.device(device)
+    if device.type == "cuda" and precision == "bf16" and not torch.cuda.is_bf16_supported():
+        precision = "fp16"
+
+    if device.type == "cpu":
+        torch.set_num_threads(num_threads)
+        try:
+            torch.set_num_interop_threads(2)
+        except RuntimeError:
+            pass
 
     if verbose:
-        print("🚀 Inicializando W.A.R.")
-        print(f"Dispositivo: {device} | Threads: {num_threads} | PyTorch: {torch.__version__}")
-        print("\nCarregando tokenizer...")
+        print(f"Loading W.A.R. | Device: {device} | Threads: {num_threads} | PyTorch: {torch.__version__}")
 
     tokenizer = AutoTokenizer.from_pretrained(TOKENIZER_NAME, use_fast=True)
-
-    if verbose:
-        print(f"Tokens do tokenizer: {len(tokenizer)} | EOS: {tokenizer.eos_token_id}")
-        print("\nConstruindo arquitetura e lendo checkpoint...")
 
     model = GPT(D_MODEL, N_HEADS, N_BLOCKS, VOCAB_SIZE, CONTEXT_LENGTH)
     model.eval()
@@ -233,7 +275,7 @@ def load_war_model(
 
     meta = {}
     if isinstance(checkpoint, dict):
-        for key in ("step", "val_loss"):
+        for key in ("step", "val_loss", "sft_step", "chat_format", "lang", "pt_pretrain_steps", "sft_mode"):
             if key in checkpoint:
                 meta[key] = checkpoint[key]
         if "loader_state_dict" in checkpoint and isinstance(checkpoint["loader_state_dict"], dict):
@@ -262,8 +304,8 @@ def load_war_model(
         model = model.to(dtype=torch.float16, device=device)
         model.lm_head.weight = model.token_emb.weight
     elif precision == "int8":
-        if verbose:
-            print("⚠️  Aplicando INT8 dinâmico (rápido, mas KL ~0.32 — prefira bf16/fp16 para qualidade).")
+        if device.type != "cpu":
+            raise ValueError("Dynamic int8 is only supported on CPU.")
         model.blocks = torch.ao.quantization.quantize_dynamic(
             model.blocks,
             {nn.Linear},
@@ -277,12 +319,14 @@ def load_war_model(
     model.eval()
 
     if verbose:
-        print("\n✅ W.A.R. carregado!")
+        parts = [f"W.A.R. ready | Mode: {precision.upper()} + KV-Cache"]
         if "step" in meta:
-            print(f"Checkpoint Step: {meta['step']:,}")
+            parts.append(f"Step: {meta['step']:,}")
+        if "sft_step" in meta:
+            parts.append(f"SFT: {meta['sft_step']:,}")
         if "val_loss" in meta:
-            print(f"Checkpoint Val Loss: {meta['val_loss']:.4f} (PPL: {math.exp(meta['val_loss']):.2f})")
-        print(f"Modo: {precision.upper()} + KV-Cache | Contexto máximo: {CONTEXT_LENGTH}")
+            parts.append(f"Val Loss: {meta['val_loss']:.4f} (PPL: {math.exp(meta['val_loss']):.2f})")
+        print(" | ".join(parts))
 
     return model, tokenizer, meta
 
@@ -325,10 +369,9 @@ def _blocked_ngram_tokens(generated, n):
 
 
 @torch.inference_mode()
-def inspecionar_top5(model, tokenizer, prompt, k=5, device=DEVICE):
-    tokens = tokenizer.encode(prompt, add_special_tokens=False)
+def inspecionar_top5_ids(model, tokenizer, tokens, label, k=5, device=DEVICE):
     if not tokens:
-        print("Prompt vazio.")
+        print("Empty prompt.")
         return
 
     tokens = tokens[-CONTEXT_LENGTH:]
@@ -340,18 +383,24 @@ def inspecionar_top5(model, tokenizer, prompt, k=5, device=DEVICE):
     entropy_bits = -(probs * log_probs).sum(dim=-1).item() / math.log(2)
     top_probs, top_ids = torch.topk(probs[0], k)
 
-    print(f"\n[TOP-{k}] Próximo token após {repr(prompt)} (Entropia: {entropy_bits:.2f} bits):")
+    print(f"\n[TOP-{k}] Next token after {label} (Entropy: {entropy_bits:.2f} bits):")
     for p, tid in zip(top_probs, top_ids):
-        tok_str = tokenizer.decode([tid.item()])
-        print(f"  {repr(tok_str):20s} -> {p.item() * 100:6.2f}%")
+        tok_str = tokenizer.decode([tid.item()], skip_special_tokens=False)
+        print(f"  {repr(tok_str):22s} (id={tid.item():6d}) -> {p.item() * 100:6.2f}%")
     print("-" * 60)
+
+
+@torch.inference_mode()
+def inspecionar_top5(model, tokenizer, prompt, k=5, device=DEVICE):
+    tokens = tokenizer.encode(prompt, add_special_tokens=False)
+    inspecionar_top5_ids(model, tokenizer, tokens, repr(prompt), k=k, device=device)
 
 
 @torch.inference_mode()
 def calcular_perplexidade(model, tokenizer, texto, device=DEVICE):
     tokens = tokenizer.encode(texto, add_special_tokens=False)
     if len(tokens) < 2:
-        print("Precisa de pelo menos 2 tokens para calcular perplexidade.")
+        print("Need at least 2 tokens to compute perplexity.")
         return None
 
     tokens = tokens[-CONTEXT_LENGTH:]
@@ -362,18 +411,21 @@ def calcular_perplexidade(model, tokenizer, texto, device=DEVICE):
     nll = F.cross_entropy(logits, targets, reduction="mean").item()
     ppl = math.exp(min(nll, 50.0))
 
-    print(f"\n[PPL] {len(tokens)} tokens | NLL: {nll:.4f} | Perplexidade: {ppl:.2f}")
+    print(f"\n[PPL] {len(tokens)} tokens | NLL: {nll:.4f} | Perplexity: {ppl:.2f}")
     print("-" * 60)
     return nll, ppl
 
 
 @torch.inference_mode()
-def gerar_texto(
+def gerar_from_ids(
     model,
     tokenizer,
-    prompt,
-    max_tokens=80,
-    temperature=0.65,
+    desired_ids,
+    kv_cache=None,
+    cached_ids=None,
+    stop_ids=None,
+    max_tokens=200,
+    temperature=0.25,
     top_k=40,
     top_p=0.9,
     min_p=0.05,
@@ -383,44 +435,51 @@ def gerar_texto(
     seed=None,
     device=DEVICE,
     stream=True,
+    prefix_text="",
 ):
     if temperature < 0:
-        raise ValueError("Temperature não pode ser negativa (use 0 para greedy).")
+        raise ValueError("temperature must be >= 0 (use 0 for greedy).")
     if rep_penalty <= 0:
-        raise ValueError("rep_penalty precisa ser positiva.")
+        raise ValueError("rep_penalty must be > 0.")
+    if not desired_ids:
+        return "", cached_ids if cached_ids is not None else []
+    if max(desired_ids) >= VOCAB_SIZE:
+        raise ValueError("Tokenizer produced a token ID outside checkpoint vocabulary.")
 
-    tokens = tokenizer.encode(prompt, add_special_tokens=False)
-    if not tokens:
-        if stream:
-            print("Prompt vazio.")
-        return ""
+    if len(desired_ids) >= CONTEXT_LENGTH:
+        desired_ids = desired_ids[-(CONTEXT_LENGTH - 1) :]
 
-    if max(tokens) >= VOCAB_SIZE:
-        raise ValueError("O tokenizer produziu um ID fora do vocabulário do checkpoint.")
-
-    if len(tokens) > CONTEXT_LENGTH:
-        tokens = tokens[-CONTEXT_LENGTH:]
+    if stop_ids is None:
+        eos_id = tokenizer.eos_token_id if tokenizer.eos_token_id is not None else 151643
+        stop_ids = (eos_id,)
 
     generator = None
     if seed is not None:
         generator = torch.Generator(device=device)
         generator.manual_seed(seed)
 
-    prompt_len = len(tokens)
-    max_cache_len = min(CONTEXT_LENGTH, prompt_len + max_tokens)
-    kv_cache = model.init_kv_cache(max_cache_len, device=device)
-    eos_id = tokenizer.eos_token_id
+    if kv_cache is None:
+        max_cache_len = min(CONTEXT_LENGTH, len(desired_ids) + max_tokens)
+        kv_cache = model.init_kv_cache(max_cache_len, device=device)
+        start_pos = 0
+        delta_ids = list(desired_ids)
+    else:
+        prev = cached_ids if cached_ids is not None else []
+        common = min(common_prefix_len(prev, desired_ids), len(desired_ids) - 1)
+        start_pos = common
+        delta_ids = list(desired_ids[common:])
 
-    idx = torch.tensor(tokens, dtype=torch.long, device=device).unsqueeze(0)
+    idx = torch.tensor(delta_ids, dtype=torch.long, device=device).unsqueeze(0)
 
-    if stream:
-        print(f"[WAR]: {prompt}", end="", flush=True)
+    if stream and prefix_text:
+        print(prefix_text, end="", flush=True)
 
     t_prefill_start = time.perf_counter()
-    logits = model(idx, kv_cache=kv_cache, start_pos=0)[:, -1, :].float()
+    logits = model(idx, kv_cache=kv_cache, start_pos=start_pos)[:, -1, :].float()
     t_prefill = time.perf_counter() - t_prefill_start
 
-    cur_pos = prompt_len
+    new_cached_ids = list(desired_ids)
+    cur_pos = len(new_cached_ids)
     generated = []
     prev_text = ""
     next_token = None
@@ -432,6 +491,7 @@ def gerar_texto(
             if cur_pos >= CONTEXT_LENGTH:
                 break
             logits = model(next_token, kv_cache=kv_cache, start_pos=cur_pos)[:, -1, :].float()
+            new_cached_ids.append(generated[-1])
             cur_pos += 1
 
         if rep_penalty != 1.0 and generated:
@@ -459,7 +519,7 @@ def gerar_texto(
             next_token = torch.multinomial(probs, num_samples=1, generator=generator)
 
         token_id = next_token.item()
-        if token_id == eos_id:
+        if token_id in stop_ids:
             break
 
         generated.append(token_id)
@@ -482,37 +542,128 @@ def gerar_texto(
         print("\n")
         print(
             f"[INFO] {len(generated)} tokens | "
-            f"Prefill: {t_prefill:.2f}s | "
-            f"Decode: {t_decode:.2f}s ({speed:.2f} tok/s)"
+            f"Prefill({len(delta_ids)}t): {t_prefill:.2f}s | "
+            f"Decode: {t_decode:.2f}s ({speed:.2f} tok/s) | "
+            f"ctx {cur_pos}/{CONTEXT_LENGTH}"
         )
         print("-" * 60)
 
-    return final_text
+    return final_text, new_cached_ids
+
+
+@torch.inference_mode()
+def gerar_texto(
+    model,
+    tokenizer,
+    prompt,
+    max_tokens=80,
+    temperature=0.65,
+    top_k=40,
+    top_p=0.9,
+    min_p=0.05,
+    rep_penalty=1.15,
+    rep_window=64,
+    no_repeat_ngram=0,
+    seed=None,
+    device=DEVICE,
+    stream=True,
+    stop_ids=None,
+):
+    tokens = tokenizer.encode(prompt, add_special_tokens=False)
+    if not tokens:
+        if stream:
+            print("Empty prompt.")
+        return ""
+
+    text, _ = gerar_from_ids(
+        model=model,
+        tokenizer=tokenizer,
+        desired_ids=tokens,
+        kv_cache=None,
+        cached_ids=None,
+        stop_ids=stop_ids,
+        max_tokens=max_tokens,
+        temperature=temperature,
+        top_k=top_k,
+        top_p=top_p,
+        min_p=min_p,
+        rep_penalty=rep_penalty,
+        rep_window=rep_window,
+        no_repeat_ngram=no_repeat_ngram,
+        seed=seed,
+        device=device,
+        stream=stream,
+        prefix_text=f"[WAR]: {prompt}" if stream else "",
+    )
+    return text
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Terminal interativo de inferência do W.A.R.")
-    parser.add_argument("--ckpt", default=CHECKPOINT_PATH, help="Caminho do checkpoint .pt")
+    parser = argparse.ArgumentParser(description="Interactive inference terminal for W.A.R.")
+    parser.add_argument("--ckpt", default=CHECKPOINT_PATH, help="Path to .pt checkpoint")
     parser.add_argument(
         "--mode",
         default=PRECISION,
         choices=["bf16", "fp16", "fp32", "int8"],
-        help="Precisão na CPU (padrão: bf16)",
+        help="Inference precision (default: bf16)",
     )
-    parser.add_argument("--threads", type=int, default=NUM_THREADS, help="Núcleos físicos da CPU")
+    parser.add_argument(
+        "--device",
+        default="auto",
+        choices=["auto", "cpu", "cuda"],
+        help="Execution device (default: auto)",
+    )
+    parser.add_argument("--threads", type=int, default=NUM_THREADS, help="CPU threads")
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument("--chat", action="store_true", help="Force ChatML mode (SFT)")
+    mode_group.add_argument("--raw", action="store_true", help="Force raw completion mode (Base)")
+    parser.add_argument("--system", default=None, help="Custom system prompt in ChatML mode")
     args = parser.parse_args()
 
-    model, tokenizer, _ = load_war_model(
+    device = (
+        torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        if args.device == "auto"
+        else torch.device(args.device)
+    )
+
+    model, tokenizer, meta = load_war_model(
         checkpoint_path=args.ckpt,
         precision=args.mode,
-        device=DEVICE,
+        device=device,
         num_threads=args.threads,
         verbose=True,
     )
 
+    eos_id, im_start_id, im_end_id, nl_ids = get_special_token_ids(tokenizer)
+
+    ckpt_name = os.path.basename(os.path.realpath(args.ckpt)).lower()
+    chatml_detected = (
+        meta.get("chat_format") == "chatml"
+        or meta.get("sft_step", 0) > 0
+        or "sft" in ckpt_name
+    )
+    is_bilingual = (
+        "pt" in str(meta.get("lang", "")).lower()
+        or meta.get("pt_pretrain_steps", 0) > 0
+        or "pt" in ckpt_name
+    )
+
+    if args.chat:
+        chat_mode = True
+    elif args.raw:
+        chat_mode = False
+    else:
+        chat_mode = chatml_detected
+
+    system_prompt = (
+        args.system
+        if args.system is not None
+        else (SYSTEM_PROMPT_BILINGUAL if is_bilingual else SYSTEM_PROMPT_EN)
+    )
+
     cfg = {
-        "max_tokens": 80,
-        "temperature": 0.65,
+        "max_tokens": 200 if chat_mode else 100,
+        "temperature": 0.25 if chat_mode else 0.65,
         "top_k": 40,
         "top_p": 0.9,
         "min_p": 0.05,
@@ -522,48 +673,102 @@ def main():
         "seed": None,
     }
 
-    print("\n<W.A.R (chat-test)>")
+    history = [{"role": "system", "content": system_prompt}]
+    session_kv_cache = model.init_kv_cache(CONTEXT_LENGTH, device=device)
+    cached_ids = []
+
+    mode_label = "ChatML (SFT)" if chat_mode else "Raw (Base)"
+    print(f"\n<W.A.R. | {mode_label}>")
     print(
-        "Comandos: /top5 <texto> | /ppl <texto> | /greedy | /temp <n> | "
-        "/minp <n> | /pen <n> | /ngram <n> | /max <n> | /seed <n|none> | /config | /quit"
+        "Commands: /chat | /raw | /reset | /system <txt> | /top5 <txt> | /ppl <txt> | "
+        "/greedy | /temp <n> | /minp <n> | /pen <n> | /ngram <n> | /max <n> | /seed <n|none> | /config | /quit"
     )
-    print("Dica: use \\n no prompt para quebra de linha (ex: def fib(n):\\n    )")
+    if chat_mode:
+        print("Tip: /top5 Question || Answer prefix")
 
     while True:
         try:
-            entrada = input("\ndigite o prompt: ")
+            prompt_label = "\nYou: " if chat_mode else "\nPrompt: "
+            entrada = input(prompt_label)
             cmd = entrada.strip()
 
             if not cmd:
                 continue
 
-            if cmd.lower() == "/quit":
-                print("Encerrando W.A.R.")
+            if cmd.lower() in ("/quit", "/exit"):
+                print("Bye.")
                 break
 
             if cmd.lower() == "/config":
-                print("[CONFIG]", cfg)
+                print("[CONFIG]", {"chat_mode": chat_mode, "system_prompt": system_prompt, **cfg})
+                continue
+
+            if cmd.lower() == "/reset":
+                history = [{"role": "system", "content": system_prompt}]
+                cached_ids = []
+                print("History cleared.")
+                continue
+
+            if cmd.lower() == "/chat":
+                chat_mode = True
+                history = [{"role": "system", "content": system_prompt}]
+                cached_ids = []
+                cfg["temperature"] = 0.25
+                cfg["max_tokens"] = 200
+                print("ChatML mode enabled (temp=0.25, max_tokens=200).")
+                continue
+
+            if cmd.lower() == "/raw":
+                chat_mode = False
+                cached_ids = []
+                cfg["temperature"] = 0.65
+                cfg["max_tokens"] = 100
+                print("Raw mode enabled (temp=0.65, max_tokens=100).")
+                continue
+
+            if cmd.lower().startswith("/system "):
+                system_prompt = entrada[8:].strip()
+                history = [{"role": "system", "content": system_prompt}]
+                cached_ids = []
+                print(f"System prompt updated: {system_prompt!r}")
                 continue
 
             if cmd.lower() == "/greedy":
                 if cfg["temperature"] == 0.0:
-                    cfg["temperature"] = 0.65
+                    cfg["temperature"] = 0.25 if chat_mode else 0.65
                     cfg["rep_penalty"] = 1.15
-                    print("🎲 Modo amostragem ativado (temp=0.65, min_p=0.05, rep_penalty=1.15)")
+                    print(f"Sampling enabled (temp={cfg['temperature']}, min_p={cfg['min_p']}, pen={cfg['rep_penalty']})")
                 else:
                     cfg["temperature"] = 0.0
                     cfg["rep_penalty"] = 1.0
-                    print("🎯 Modo greedy puro ativado (temp=0.0, rep_penalty=1.0)")
+                    print("Greedy mode enabled (temp=0.0, rep_penalty=1.0)")
                 continue
 
             if cmd.lower().startswith("/top5 "):
                 texto = entrada[6:].replace("\\n", "\n")
-                inspecionar_top5(model, tokenizer, texto, device=DEVICE)
+                if chat_mode:
+                    if "||" in texto:
+                        user_part, assistant_prefix = texto.split("||", 1)
+                        probe_msgs = history + [{"role": "user", "content": user_part.strip()}]
+                        probe_ids = encode_chatml(
+                            tokenizer, probe_msgs, im_start_id, im_end_id, nl_ids, add_assistant_prefix=True
+                        )
+                        probe_ids.extend(tokenizer.encode(assistant_prefix.lstrip(), add_special_tokens=False))
+                        label = f"ChatML({user_part.strip()!r} -> {assistant_prefix.lstrip()!r})"
+                    else:
+                        probe_msgs = history + [{"role": "user", "content": texto.strip()}]
+                        probe_ids = encode_chatml(
+                            tokenizer, probe_msgs, im_start_id, im_end_id, nl_ids, add_assistant_prefix=True
+                        )
+                        label = f"ChatML({texto.strip()!r})"
+                    inspecionar_top5_ids(model, tokenizer, probe_ids, label, device=device)
+                else:
+                    inspecionar_top5(model, tokenizer, texto, device=device)
                 continue
 
             if cmd.lower().startswith("/ppl "):
                 texto = entrada[5:].replace("\\n", "\n")
-                calcular_perplexidade(model, tokenizer, texto, device=DEVICE)
+                calcular_perplexidade(model, tokenizer, texto, device=device)
                 continue
 
             if cmd.lower().startswith("/temp "):
@@ -598,14 +803,64 @@ def main():
                 continue
 
             prompt_formatado = entrada.replace("\\n", "\n")
-            gerar_texto(model, tokenizer, prompt_formatado, device=DEVICE, **cfg)
+
+            if chat_mode:
+                history.append({"role": "user", "content": prompt_formatado})
+                desired_ids = encode_chatml(
+                    tokenizer, history, im_start_id, im_end_id, nl_ids, add_assistant_prefix=True
+                )
+                max_prompt_tokens = max(64, CONTEXT_LENGTH - min(cfg["max_tokens"], 256))
+                while len(desired_ids) > max_prompt_tokens and len(history) > 2:
+                    history.pop(1)
+                    if len(history) > 2 and history[1]["role"] == "assistant":
+                        history.pop(1)
+                    desired_ids = encode_chatml(
+                        tokenizer, history, im_start_id, im_end_id, nl_ids, add_assistant_prefix=True
+                    )
+
+                final_text, cached_ids = gerar_from_ids(
+                    model=model,
+                    tokenizer=tokenizer,
+                    desired_ids=desired_ids,
+                    kv_cache=session_kv_cache,
+                    cached_ids=cached_ids,
+                    stop_ids=(im_end_id, eos_id),
+                    device=device,
+                    stream=True,
+                    prefix_text="W.A.R.: ",
+                    **cfg,
+                )
+                if final_text.strip():
+                    history.append({"role": "assistant", "content": final_text.strip()})
+                else:
+                    history.pop()
+            else:
+                tokens = tokenizer.encode(prompt_formatado, add_special_tokens=False)
+                if not tokens:
+                    continue
+                cached_ids = []
+                gerar_from_ids(
+                    model=model,
+                    tokenizer=tokenizer,
+                    desired_ids=tokens,
+                    kv_cache=session_kv_cache,
+                    cached_ids=[],
+                    stop_ids=(eos_id,),
+                    device=device,
+                    stream=True,
+                    prefix_text=f"[WAR]: {prompt_formatado}",
+                    **cfg,
+                )
+
+        except EOFError:
+            break
 
         except KeyboardInterrupt:
-            print("\nInterrompido.")
+            print("\nInterrupted.")
             break
 
         except Exception as e:
-            print("\n[ERRO]", repr(e))
+            print("\n[ERROR]", repr(e))
 
 
 if __name__ == "__main__":
