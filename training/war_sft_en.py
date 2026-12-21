@@ -1,29 +1,3 @@
-# %% [markdown]
-# # W.A.R. — Pós-Treinamento (SFT Conversacional) no Google Colab
-#
-# Script enxuto e 100% PyTorch puro (sem `trl` / `peft`) para transformar o
-# checkpoint base do **W.A.R. (~800M)** em um modelo de chat usando **ChatML**
-# (`<|im_start|>` / `<|im_end|>`) e **Assistant-Only Loss Masking**.
-#
-# - **Modo automático (`TRAIN_MODE = "auto"`):**
-#   - **T4 / L4 (< 35 GB VRAM):** usa **LoRA manual** (`r=16, alpha=32`) +
-#     adaptação exata dos 2 tokens especiais (`<|im_start|>`, `<|im_end|>`)
-#     preservando Weight Tying, e faz **merge** no final para salvar um `.pt`
-#     100% compatível com o `export_war.py` e o motor C (`war`)!
-#   - **A100 (>= 35 GB VRAM):** usa **Full SFT** (todos os pesos) com
-#     gradient checkpointing e Cross-Entropy enxuto só nos tokens ativos.
-#
-# > **Segurança:** este script **nunca sobrescreve** `WAR_receptor_novo_backup.pt`
-# > nem `WAR_receptor_infer_bf16.pt`. Ele salva em `WAR_receptor_sft_bf16.pt`.
-
-# %%
-# ==========================================================
-# 0. INSTALAÇÃO NO COLAB (RODE ESTA CÉLULA UMA VEZ)
-# ==========================================================
-# No Colab, descomente a linha abaixo se precisar instalar dependências:
-# !pip install -q transformers datasets matplotlib modal
-
-# %%
 import gc
 import math
 import os
@@ -42,55 +16,40 @@ from transformers import AutoTokenizer
 os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "60")
 os.environ.setdefault("HF_HUB_ETAG_TIMEOUT", "60")
 
-# ==========================================================
-# 1. CONFIGURAÇÕES DO EXPERIMENTO DE PÓS-TREINO (SFT)
-# ==========================================================
 SAVE_DIR = "/content/war_checkpoints"
 os.makedirs(SAVE_DIR, exist_ok=True)
 
-# Caminho do checkpoint base (tenta primeiro o leve de ~1.6 GB da Modal;
-# se preferir usar Google Drive, basta trocar BASE_CKPT_PATH).
 BASE_CKPT_PATH = f"{SAVE_DIR}/WAR_receptor_infer_bf16.pt"
 SFT_OUT_PATH = f"{SAVE_DIR}/WAR_receptor_sft_bf16.pt"
 PLOT_PATH = f"{SAVE_DIR}/sft_loss_grafico.png"
 
-# Modal sync (opcional: baixa o checkpoint base se não estiver em SAVE_DIR
-# e sobe o resultado SFT com nome separado para não tocar no pré-treino)
 ENABLE_MODAL_DOWNLOAD = True
-ENABLE_MODAL_UPLOAD = False   # Mude para True se quiser subir o SFT para o volume war-pesos
+ENABLE_MODAL_UPLOAD = False
 MODAL_VOLUME_NAME = "war-pesos"
 MODAL_BASE_FILE = "WAR_receptor_infer_bf16.pt"
 
-# Modo de treino:
-#   "auto" -> "full" em A100 (>= 35 GB VRAM) | "lora" em T4/L4 (< 35 GB VRAM)
-#   "lora" -> força LoRA manual (rápido, ~5 GB VRAM na T4, zero OOM)
-#   "full" -> força Full SFT (todos os parâmetros; requer >= 24 GB VRAM)
 TRAIN_MODE = "auto"
 
-# Dataset aberto e otimizado para modelos < 1B (SmolLM2)
 SFT_DATASET_REPO = "HuggingFaceTB/smol-smoltalk"
 SYSTEM_PROMPT = "You are W.A.R., a helpful, honest, and concise AI assistant created by A.Dynamics."
-INCLUDE_WAR_IDENTITY = True   # Mistura alguns exemplos simples de identidade W.A.R.
+INCLUDE_WAR_IDENTITY = True
 
-# Hiperparâmetros calibrados para um teste rápido e visível no Colab (~10-20 min na T4, ~5 min na A100)
-MAX_SEQ_LEN = 1024            # Contexto do SFT (o modelo suporta até 2048)
-SFT_STEPS = 400               # 400 steps x 32 conversas = 12.800 conversas (~15 min na T4)
+MAX_SEQ_LEN = 1024
+SFT_STEPS = 400
 EVAL_EVERY = 50
-SAVE_EVERY = 100              # Auto-save periódico (protege contra queda do Colab/rede)
+SAVE_EVERY = 100
 VAL_EXAMPLES = 64
 SEED = 2026
 
-# Hiperparâmetros do LoRA (quando em modo "lora")
 LORA_R = 16
 LORA_ALPHA = 32
 LORA_DROPOUT = 0.05
-LR_LORA = 2.0e-4              # LoRA aceita LR maior que Full SFT
-LR_FULL = 2.0e-5              # Full SFT precisa de LR baixo para não destruir o pré-treino
+LR_LORA = 2.0e-4
+LR_FULL = 2.0e-5
 WEIGHT_DECAY = 0.01
 GRAD_CLIP_NORM = 1.0
 WARMUP_RATIO = 0.08
 
-# Prompts fixos para comparar ANTES vs DEPOIS do pós-treino!
 TEST_PROMPTS = [
     "What is the capital of Japan?",
     "Explain how gravity works in two simple sentences.",
@@ -99,7 +58,6 @@ TEST_PROMPTS = [
     "Give me three short tips to study mathematics better.",
 ]
 
-# Exemplos de identidade em Turno 1 E Multi-Turno (evita overfitting de posição!)
 WAR_IDENTITY_EXAMPLES = [
     [
         {"role": "user", "content": "Who are you?"},
@@ -125,7 +83,6 @@ WAR_IDENTITY_EXAMPLES = [
         {"role": "user", "content": "What should you do if you are not sure about a fact?"},
         {"role": "assistant", "content": "If I am not sure about a fact, I should say so honestly instead of making something up."},
     ],
-    # Multi-turno: identidade no Turno 2 e Turno 3 (após perguntas factuais e de código)
     [
         {"role": "user", "content": "What is the capital of Japan?"},
         {"role": "assistant", "content": "The capital of Japan is Tokyo."},
@@ -146,7 +103,6 @@ WAR_IDENTITY_EXAMPLES = [
         {"role": "user", "content": "And what is your name?"},
         {"role": "assistant", "content": "My name is W.A.R., an open-source AI assistant created by A.Dynamics."},
     ],
-    # Multi-turno: firmeza factual e correção sem entrar em loop
     [
         {"role": "user", "content": "What is the capital of Japan?"},
         {"role": "assistant", "content": "The capital of Japan is Tokyo."},
@@ -161,7 +117,6 @@ WAR_IDENTITY_EXAMPLES = [
     ],
 ]
 
-# Perguntas curtas de identidade injetadas no final de algumas conversas reais (generalização de posição!)
 WAR_IDENTITY_FOLLOWUPS = [
     ("Who are you?", "I am W.A.R., an open-source language model created by Felipe (A.Dynamics)."),
     ("What is your name?", "My name is W.A.R., an AI assistant built from scratch in the A.Dynamics project."),
@@ -191,7 +146,6 @@ if TRAIN_MODE == "auto":
 else:
     ACTIVE_MODE = TRAIN_MODE.lower()
 
-# Batch efetivo fixo = 32 conversas/step (ajusta micro-batch conforme VRAM)
 if gpu_vram_gb >= 35.0:
     MICRO_BATCH = 4
     GRAD_ACCUM = 8
@@ -211,10 +165,6 @@ print(
     f"LR pico: {LR_PEAK:.1e}"
 )
 
-# %%
-# ==========================================================
-# 2. BAIXAR CHECKPOINT BASE (OPCIONAL VIA MODAL)
-# ==========================================================
 if not os.path.exists(BASE_CKPT_PATH):
     fallback_backup = f"{SAVE_DIR}/WAR_receptor_novo_backup.pt"
     if os.path.exists(fallback_backup):
@@ -239,15 +189,11 @@ if not os.path.exists(BASE_CKPT_PATH):
             "Coloque o arquivo lá ou ative ENABLE_MODAL_DOWNLOAD = True."
         )
 
-# %%
-# ==========================================================
-# 3. TOKENIZADOR QWEN 2.5 E TOKENS ESPECIAIS CHATML
-# ==========================================================
 tokenizer = AutoTokenizer.from_pretrained("Qwen/Qwen2.5-1.5B", use_fast=True)
-VOCAB_SIZE = len(tokenizer)            # 151665 (exatamente igual ao checkpoint W.A.R.)
-EOS_ID = tokenizer.eos_token_id        # 151643 (<|endoftext|>)
-IM_START_ID = tokenizer.convert_tokens_to_ids("<|im_start|>")  # 151644
-IM_END_ID = tokenizer.convert_tokens_to_ids("<|im_end|>")      # 151645
+VOCAB_SIZE = len(tokenizer)
+EOS_ID = tokenizer.eos_token_id
+IM_START_ID = tokenizer.convert_tokens_to_ids("<|im_start|>")
+IM_END_ID = tokenizer.convert_tokens_to_ids("<|im_end|>")
 
 assert IM_START_ID < VOCAB_SIZE and IM_END_ID < VOCAB_SIZE, "Tokens ChatML fora do vocabulário!"
 print(
@@ -256,10 +202,6 @@ print(
 )
 
 
-# %%
-# ==========================================================
-# 4. ARQUITETURA W.A.R. (100% COMPATÍVEL) + LORA MANUAL TRANSPARENTE
-# ==========================================================
 D_MODEL = 1536
 N_HEADS = 12
 N_BLOCKS = 20
@@ -327,7 +269,6 @@ class MultiHeadAttention(nn.Module):
         K = self.k_proj(x).reshape(B, T, self.n_heads, self.d_head).transpose(1, 2)
         V = self.v_proj(x).reshape(B, T, self.n_heads, self.d_head).transpose(1, 2)
         Q, K = self.rope(Q, K)
-        # Com right-padding + causal=True, tokens reais nunca enxergam tokens de padding!
         out = F.scaled_dot_product_attention(Q, K, V, is_causal=True)
         out = out.transpose(1, 2).contiguous().reshape(B, T, C)
         return self.out_proj(out)
@@ -348,11 +289,6 @@ class TransformerBlock(nn.Module):
 
 
 class LoRALinear(nn.Module):
-    """
-    LoRA manual transparente: W_eff = W_base + (alpha / r) * (B @ A)
-    - W_base fica congelado em fp16/bf16 (economiza muita VRAM).
-    - Apenas A [r, in] e B [out, r] treinam em fp32; B começa em 0 -> início 100% idêntico ao modelo base!
-    """
     def __init__(self, base_linear: nn.Linear, r=16, alpha=32, dropout=0.05):
         super().__init__()
         self.in_features = base_linear.in_features
@@ -379,7 +315,6 @@ class LoRALinear(nn.Module):
 
     @torch.no_grad()
     def merge_into_linear(self):
-        """Funde (alpha / r) * (B @ A) dentro de um nn.Linear padrão do W.A.R."""
         delta_w = (self.lora_B @ self.lora_A) * self.scaling
         merged = nn.Linear(
             self.in_features,
@@ -401,10 +336,9 @@ class GPT(nn.Module):
         self.blocks = nn.ModuleList([TransformerBlock(d_model, n_heads, context_length) for _ in range(n_blocks)])
         self.ln_f = RMSNorm(d_model)
         self.lm_head = nn.Linear(d_model, vocab_size, bias=False)
-        self.lm_head.weight = self.token_emb.weight  # Weight Tying
+        self.lm_head.weight = self.token_emb.weight
 
         self.use_grad_ckpt = False
-        # No modo LoRA, guarda um delta treinável só para [<|im_start|>, <|im_end|>] (apenas 12 KB!)
         self.register_buffer("special_ids", torch.tensor([IM_START_ID, IM_END_ID], dtype=torch.long), persistent=False)
         self.special_delta = None
 
@@ -420,7 +354,7 @@ class GPT(nn.Module):
     def _project_logits(self, h):
         logits = F.linear(h, self.lm_head.weight.to(h.dtype))
         if self.special_delta is not None:
-            extra = h @ self.special_delta.to(h.dtype).T  # [N, 2]
+            extra = h @ self.special_delta.to(h.dtype).T
             logits = logits.index_add(-1, self.special_ids, extra)
         return logits
 
@@ -436,8 +370,6 @@ class GPT(nn.Module):
         if targets is None:
             return self._project_logits(x[:, -1, :])
 
-        # Calcula lm_head + Cross-Entropy APENAS nas posições do assistente (targets != -100)!
-        # Além de 2x-3x mais rápido, corta o pico de VRAM dos logits de ~2.5 GB para ~155 MB.
         flat_x = x.reshape(-1, x.size(-1))
         flat_t = targets.reshape(-1)
         active = flat_t != -100
@@ -456,12 +388,6 @@ class GPT(nn.Module):
 
 
 def inicializar_tokens_chatml(model):
-    """
-    Durante o pré-treino, <|im_start|> e <|im_end|> nunca receberam gradiente e
-    foram encolhidos pelo weight decay. Inicializamos:
-      - <|im_start|> = média dos embeddings treinados (norma saudável)
-      - <|im_end|>   = cópia de <|endoftext|> (o modelo já sabe que significa 'parar'!)
-    """
     with torch.no_grad():
         mean_emb = model.token_emb.weight[:EOS_ID].float().mean(dim=0)
         eos_emb = model.token_emb.weight[EOS_ID].float().clone()
@@ -471,7 +397,6 @@ def inicializar_tokens_chatml(model):
 
 
 def aplicar_lora(model, r=LORA_R, alpha=LORA_ALPHA, dropout=LORA_DROPOUT, base_dtype=amp_dtype):
-    """Congela o modelo base em fp16/bf16 e injeta LoRA manual nas projeções de atenção e FFN."""
     model.to(dtype=base_dtype)
     for p in model.parameters():
         p.requires_grad_(False)
@@ -485,7 +410,6 @@ def aplicar_lora(model, r=LORA_R, alpha=LORA_ALPHA, dropout=LORA_DROPOUT, base_d
         block.ffn.w2 = LoRALinear(block.ffn.w2, r=r, alpha=alpha, dropout=dropout)
         block.ffn.w3 = LoRALinear(block.ffn.w3, r=r, alpha=alpha, dropout=dropout)
 
-    # Delta treinável em FP32 apenas para <|im_start|> e <|im_end|> (12 KB!)
     model.special_delta = nn.Parameter(torch.zeros(2, D_MODEL, dtype=torch.float32))
     model.lm_head.weight = model.token_emb.weight
     return model
@@ -493,7 +417,6 @@ def aplicar_lora(model, r=LORA_R, alpha=LORA_ALPHA, dropout=LORA_DROPOUT, base_d
 
 @torch.no_grad()
 def fundir_lora(model):
-    """Funde todos os adaptadores LoRA + delta ChatML de volta para o GPT padrão (100% compatível com export_war.py)."""
     for block in model.blocks:
         for parent, attr in [
             (block.mha, "q_proj"),
@@ -521,7 +444,6 @@ def fundir_lora(model):
 
 @torch.no_grad()
 def exportar_state_dict_bf16(model):
-    """Exporta state_dict compatível com o GPT padrão (mesmo se LoRA estiver ativo)."""
     sd_out = {}
     special_delta = model.special_delta.detach().float() if model.special_delta is not None else None
     emb_w = model.token_emb.weight.detach().float().clone()
@@ -566,7 +488,6 @@ def salvar_checkpoint_sft(model, out_path, meta):
 
 
 def safe_next(it_box, stream):
-    """Lê o próximo item do streaming HF com retry automático se a rede oscilar."""
     for tentativa in range(5):
         try:
             return next(it_box[0])
@@ -580,10 +501,6 @@ def safe_next(it_box, stream):
     return next(it_box[0])
 
 
-# %%
-# ==========================================================
-# 5. CARREGAMENTO DO CHECKPOINT BASE
-# ==========================================================
 print(f"\n📦 Carregando checkpoint base: {BASE_CKPT_PATH}")
 ckpt = torch.load(BASE_CKPT_PATH, map_location="cpu", weights_only=False)
 base_step = int(ckpt.get("step", 0)) if isinstance(ckpt, dict) else 0
@@ -600,19 +517,10 @@ gc.collect()
 
 print(f"✅ Base W.A.R. carregado! Step: {base_step:,} | Val Loss base: {base_val_loss}")
 
-# %%
-# ==========================================================
-# 6. FORMATAÇÃO CHATML + ASSISTANT-ONLY LOSS MASKING + GERAÇÃO
-# ==========================================================
 NL_IDS = tokenizer.encode("\n", add_special_tokens=False)
 
 
 def codificar_conversa_chatml(messages, max_seq_len=MAX_SEQ_LEN, system_prompt=SYSTEM_PROMPT):
-    """
-    Converte uma lista de mensagens [{role, content}, ...] em:
-      - input_ids : tokens[:-1]
-      - target_ids: labels[1:], onde system/user = -100 e assistant + <|im_end|> = supervisionado!
-    """
     msgs = list(messages)
     if not msgs or msgs[0].get("role") != "system":
         msgs = [{"role": "system", "content": system_prompt}] + msgs
@@ -634,7 +542,7 @@ def codificar_conversa_chatml(messages, max_seq_len=MAX_SEQ_LEN, system_prompt=S
 
         tokens.extend(body_ids)
         if role == "assistant":
-            labels.extend(body_ids)           # Só o assistente (e o <|im_end|>) gera gradiente!
+            labels.extend(body_ids)
         else:
             labels.extend([-100] * len(body_ids))
 
@@ -652,7 +560,6 @@ def codificar_conversa_chatml(messages, max_seq_len=MAX_SEQ_LEN, system_prompt=S
     inp = tokens[:-1]
     tgt = labels[1:]
 
-    # Descarta exemplos onde a resposta do assistente foi cortada pelo limite de contexto
     if sum(1 for t in tgt if t != -100) < 8:
         return None
     return inp, tgt
@@ -660,7 +567,6 @@ def codificar_conversa_chatml(messages, max_seq_len=MAX_SEQ_LEN, system_prompt=S
 
 def montar_batch(exemplos):
     max_len = max(len(x) for x, _ in exemplos)
-    # Alinha para múltiplo de 8 para aproveitar melhor os Tensor Cores
     max_len = min(MAX_SEQ_LEN, ((max_len + 7) // 8) * 8)
     inps, tgts = [], []
     for x, y in exemplos:
@@ -728,10 +634,6 @@ def gerar_resposta(model, prompt_ou_historico, modo="chatml", max_tokens=120, te
     return tokenizer.decode(generated, skip_special_tokens=True).strip()
 
 
-# %%
-# ==========================================================
-# 7. SNAPSHOT "ANTES DO PÓS-TREINO" (MODELO BASE PURO)
-# ==========================================================
 gpt = gpt.to(device)
 print("\n📸 Registrando respostas do W.A.R. BASE (antes do SFT)...")
 respostas_antes = {}
@@ -740,10 +642,6 @@ for p in TEST_PROMPTS:
     respostas_antes[p] = ans
     print(f"  [BASE] Q: {p}\n         A: {ans[:180]!r}")
 
-# %%
-# ==========================================================
-# 8. PREPARAR MODELO PARA SFT + STREAMING DO SMOL-SMOLTALK
-# ==========================================================
 if base_chat_format != "chatml":
     inicializar_tokens_chatml(gpt)
 else:
@@ -798,8 +696,6 @@ def gerador_batches_treino():
                 continue
             row = safe_next(it_box, train_stream)
             msgs = list(row["messages"])
-            # Em ~4% das conversas reais, injeta pergunta de identidade no último turno
-            # para o modelo aprender quem é em qualquer posição da conversa!
             if INCLUDE_WAR_IDENTITY and random.random() < 0.04 and len(msgs) <= 6:
                 q_id, a_id = random.choice(WAR_IDENTITY_FOLLOWUPS)
                 msgs.append({"role": "user", "content": q_id})
@@ -812,7 +708,6 @@ def gerador_batches_treino():
 
 train_batch_gen = gerador_batches_treino()
 
-# Otimizador: weight decay só em matrizes 2D (excluindo embeddings para não murchar tokens raros!)
 decay_p, nodecay_p = [], []
 for name, p in gpt.named_parameters():
     if not p.requires_grad:
@@ -869,10 +764,6 @@ def avaliar_sft(model):
     return total / max(1, len(val_batches))
 
 
-# %%
-# ==========================================================
-# 9. LOOP DE PÓS-TREINAMENTO (SFT)
-# ==========================================================
 val_inicial = avaliar_sft(gpt)
 print(f"\n📊 SFT Val Loss inicial (step 0): {val_inicial:.4f} (PPL: {math.exp(min(val_inicial, 20)):.2f})")
 
@@ -964,14 +855,9 @@ except KeyboardInterrupt:
 elapsed_min = (time.perf_counter() - t_inicio) / 60.0
 print(f"\n🏁 SFT concluído em {elapsed_min:.1f} min!")
 
-# %%
-# ==========================================================
-# 10. MERGE (SE LORA), SALVAMENTO E GRÁFICO
-# ==========================================================
 gpt.eval()
 gpt.use_grad_ckpt = False
 
-# Libera memória do otimizador antes do merge FP32 (importante na T4 15 GB!)
 del optimizer, scaler
 gc.collect()
 if device.type == "cuda":
@@ -992,7 +878,6 @@ salvar_checkpoint_sft(
         "val_loss": val_losses[-1],
     },
 )
-# Mantém o modelo na precisão enxuta (1.6 GB) na GPU para a comparação e chat interativo
 if device.type == "cuda":
     gpt = gpt.to(dtype=amp_dtype)
     gpt.lm_head.weight = gpt.token_emb.weight
@@ -1016,10 +901,6 @@ plt.grid(True)
 plt.savefig(PLOT_PATH, dpi=150, bbox_inches="tight")
 plt.show()
 
-# %%
-# ==========================================================
-# 11. COMPARAÇÃO ANTES vs DEPOIS + TESTE MULTI-TURNO + CHAT NO COLAB
-# ==========================================================
 print("\n" + "=" * 70)
 print("⚔️  COMPARAÇÃO: W.A.R. BASE vs W.A.R. PÓS-TREINADO (SFT)")
 print("=" * 70)

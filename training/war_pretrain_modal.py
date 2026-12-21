@@ -1,7 +1,6 @@
 import modal
 import os
 
-# 1. Imagem e Volume
 imagem_war = modal.Image.debian_slim().pip_install(
     "torch", "transformers", "datasets", "matplotlib", "bitsandbytes"
 )
@@ -9,7 +8,6 @@ app = modal.App("war-training-a100")
 volume_pesos = modal.Volume.from_name("war-pesos", create_if_missing=True)
 
 
-# 2. O Treino na Nuvem
 @app.function(
     image=imagem_war,
     gpu="a100-80gb",
@@ -30,9 +28,6 @@ def treinar_war():
     torch.backends.cuda.matmul.allow_tf32 = True
     torch.backends.cudnn.allow_tf32 = True
 
-    # ==========================================================
-    # 1. DIRETÓRIOS NA NUVEM (VOLUME MONTADO EM /data)
-    # ==========================================================
     SAVE_DIR = "/data"
     backup_path = f"{SAVE_DIR}/WAR_receptor_novo_backup.pt"
     final_model_path = f"{SAVE_DIR}/WAR_receptor_final.pt"
@@ -43,9 +38,6 @@ def treinar_war():
     else:
         print("👀 RADAR DA A100 NO /data: nenhum backup encontrado ainda.")
 
-    # ==========================================================
-    # 2. TOKENIZADOR QWEN 2.5
-    # ==========================================================
     print("\nCarregando Tokenizador...")
     tokenizer = AutoTokenizer.from_pretrained("Qwen/Qwen2.5-1.5B", use_fast=True)
     if tokenizer.pad_token_id is None:
@@ -55,9 +47,6 @@ def treinar_war():
     eos_token_id = tokenizer.eos_token_id
     print(f"Tokenizador: {tokenizer.name_or_path} | Vocab: {vocab_size} | EOS: {eos_token_id}")
 
-    # ==========================================================
-    # 3. DATASET EM STREAMING (ON-THE-FLY)
-    # ==========================================================
     CONTEXT_LENGTH = 2048
     PACK_LENGTH = CONTEXT_LENGTH + 1
     BATCH_SIZE = 8
@@ -103,16 +92,10 @@ def treinar_war():
     train_loader = gerador_de_batches_infinito(train_dataset, tokenizer, BATCH_SIZE, PACK_LENGTH)
     val_loader = gerador_de_batches_infinito(val_dataset, tokenizer, BATCH_SIZE, PACK_LENGTH)
 
-    # ==========================================================
-    # 4. CONFIGURAR DISPOSITIVO
-    # ==========================================================
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     use_bf16 = torch.cuda.is_bf16_supported() if device.type == "cuda" else False
     print(f"\nDispositivo: {device} | BF16 habilitado: {use_bf16}")
 
-    # ==========================================================
-    # 5. ARQUITETURA DO MODELO WAR (COM RoPE)
-    # ==========================================================
     d_model = 1536
     context_length = CONTEXT_LENGTH
     n_heads = 12
@@ -239,9 +222,6 @@ def treinar_war():
     print("Inicializando modelo com RoPE...")
     gpt = GPT(d_model, n_heads, n_blocks, vocab_size, context_length).to(device)
 
-    # ==========================================================
-    # 6. OTIMIZADOR, SCHEDULER E RESTAURAÇÃO DE CHECKPOINT
-    # ==========================================================
     TOTAL_STEPS = 50_000
     FALLBACK_START_STEP = 3600
 
@@ -371,9 +351,6 @@ def treinar_war():
             salvar_checkpoint_completo(backup_path, step, val_perda=val_loss)
             print(f"--> Backup completo salvo na nuvem (Step {step})!")
 
-    # ==========================================================
-    # 7. SALVAMENTO FINAL E GRÁFICO
-    # ==========================================================
     print("\nTreinamento terminado! Salvando checkpoint final e modelo na nuvem...")
     ultimo_step = step if "step" in locals() else start_step
     salvar_checkpoint_completo(backup_path, ultimo_step, val_perda=ultimo_val_loss)
@@ -400,9 +377,6 @@ def treinar_war():
     print("✅ Pesos finais, backup e gráfico salvos no Volume da Modal!")
 
 
-# ==========================================================
-# 3. ENTRYPOINT LOCAL (ASSÍNCRONO VIA .spawn())
-# ==========================================================
 @app.local_entrypoint()
 def main():
     print("🛸 Disparando o treino W.A.R. de forma assíncrona na A100...")

@@ -12,8 +12,6 @@ import matplotlib.pyplot as plt
 from transformers import AutoTokenizer
 from datasets import load_dataset
 
-# Kernel Triton fundido para lm_head + cross_entropy (economiza ~15 GB VRAM e +25-35% tok/s na A100!)
-# No Colab, rode antes numa célula: !pip install -q liger-kernel
 try:
     from liger_kernel.transformers import LigerFusedLinearCrossEntropyLoss
     HAS_LIGER = True
@@ -21,13 +19,9 @@ except ImportError:
     LigerFusedLinearCrossEntropyLoss = None
     HAS_LIGER = False
 
-# Evita quedas por timeout curto no streaming da Hugging Face
 os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "60")
 os.environ.setdefault("HF_HUB_ETAG_TIMEOUT", "60")
 
-# ==========================================================
-# 0. CONFIGURAÇÕES GERAIS (PRÉ-TREINO 15B TOKENS + MODAL)
-# ==========================================================
 SAVE_DIR = "/content/war_checkpoints"
 os.makedirs(SAVE_DIR, exist_ok=True)
 
@@ -35,12 +29,8 @@ ENABLE_MODAL_SYNC = True
 MODAL_VOLUME_NAME = "war-pesos"
 DATASET_SEED = 2026
 
-# True  -> FineWeb-Edu (sample-100BT): muito mais denso em ciência, raciocínio e qualidade
-# False -> FineWeb clássico (CC-MAIN-2024-10)
 USE_FINEWEB_EDU = True
 
-# Escala de treino FIXA em 131,072 tokens/step (8*8 ou 16*4)
-# 115,000 steps = 15.07 bilhões de tokens (Chinchilla-optimal para 800M!)
 CONTEXT_LENGTH = 2048
 PACK_LENGTH = CONTEXT_LENGTH + 1
 _gpu_vram_gb = (
@@ -48,30 +38,27 @@ _gpu_vram_gb = (
     if torch.cuda.is_available()
     else 0.0
 )
-# Com Liger Fused CE (sem materializar 10 GB de logits!) em A100 (40/80 GB), dobra micro-batch: 16x4 = 131,072 tok/step!
 if HAS_LIGER and _gpu_vram_gb >= 35.0:
     BATCH_SIZE = 16
     GRAD_ACCUM_STEPS = 4
 else:
     BATCH_SIZE = 8
     GRAD_ACCUM_STEPS = 8
-TOKENS_PER_STEP = BATCH_SIZE * GRAD_ACCUM_STEPS * CONTEXT_LENGTH  # 131,072
+TOKENS_PER_STEP = BATCH_SIZE * GRAD_ACCUM_STEPS * CONTEXT_LENGTH
 NUM_VAL_BATCHES = 10
-VAL_SKIP_DOCS = 1000  # Impede data leakage entre validação e treino!
+VAL_SKIP_DOCS = 1000
 
-# Plano calibrado para ~120 CUs no pré-treino (~8,600 steps = +1.13B tokens de FineWeb-Edu!)
-# reservando ~15-20 CUs no final para o SFT conversacional (e ~2,500 steps de cooldown suave)
-TOTAL_STEPS = 43_000         # ~5.64B tokens totais fechando com cooldown perfeito
-DECAY_START_STEP = 40_500    # Estável em 1.0e-4 até 40,500; depois 2,500 steps de cosine decay até 43,000!
-REWARMUP_STEPS = 0           # Já está quente; entra direto em 1.0e-4 (onde val_loss estava 3.01!)
-LR_PEAK = 1.0e-4             # Ponto doce medido nos teus logs (zero overshoot)
-LR_MIN = 1.0e-5              # Piso final do cosine decay no step 43,000
+TOTAL_STEPS = 43_000
+DECAY_START_STEP = 40_500
+REWARMUP_STEPS = 0
+LR_PEAK = 1.0e-4
+LR_MIN = 1.0e-5
 GRAD_CLIP_NORM = 1.0
 SAVE_EVERY_STEPS = 200
 FALLBACK_START_STEP = 33_200
 
 backup_path = f"{SAVE_DIR}/WAR_receptor_novo_backup.pt"
-infer_bf16_path = f"{SAVE_DIR}/WAR_receptor_infer_bf16.pt"  # Só pesos (~1.6 GB, baixa 6x mais rápido!)
+infer_bf16_path = f"{SAVE_DIR}/WAR_receptor_infer_bf16.pt"
 final_model_path = f"{SAVE_DIR}/WAR_receptor_final.pt"
 plot_path = f"{SAVE_DIR}/loss_grafico.png"
 
@@ -79,7 +66,6 @@ upload_thread = None
 
 
 def subir_para_modal_async(arquivos_pares, esperar_anterior=True):
-    """Envia uma lista de (caminho_local, nome_no_volume) em background sem travar a GPU."""
     global upload_thread
     if not ENABLE_MODAL_SYNC:
         return
@@ -115,9 +101,6 @@ print("👀 Arquivos em", SAVE_DIR, ":", os.listdir(SAVE_DIR))
 torch.backends.cuda.matmul.allow_tf32 = True
 torch.backends.cudnn.allow_tf32 = True
 
-# ==========================================================
-# 1. TOKENIZADOR QWEN 2.5
-# ==========================================================
 print("\nCarregando Tokenizador...")
 tokenizer = AutoTokenizer.from_pretrained("Qwen/Qwen2.5-1.5B", use_fast=True)
 if tokenizer.pad_token_id is None:
@@ -127,9 +110,6 @@ vocab_size = len(tokenizer)
 eos_token_id = tokenizer.eos_token_id
 print(f"Tokenizador: {tokenizer.name_or_path} | Vocab: {vocab_size} | EOS: {eos_token_id}")
 
-# ==========================================================
-# 2. DATASET EM STREAMING COM ESTADO EXATO E SEM DATA LEAKAGE
-# ==========================================================
 if USE_FINEWEB_EDU:
     DATASET_REPO = "HuggingFaceFW/fineweb-edu"
     DATASET_CONFIG = "sample-100BT"
@@ -140,7 +120,6 @@ else:
 DATASET_SIGNATURE = f"{DATASET_REPO}|{DATASET_CONFIG}|skip{VAL_SKIP_DOCS}|seed{DATASET_SEED}"
 
 print(f"\nConectando ao {DATASET_REPO} ({DATASET_CONFIG}) em streaming (seed={DATASET_SEED})...")
-# .skip(VAL_SKIP_DOCS) garante que os docs de validação NUNCA entrem no treino!
 train_dataset = (
     load_dataset(DATASET_REPO, name=DATASET_CONFIG, split="train", streaming=True)
     .skip(VAL_SKIP_DOCS)
@@ -236,10 +215,6 @@ class StatefulBatchLoader:
 
 
 class AsyncBatchPrefetcher:
-    """
-    Tokeniza e empacota os próximos batches em background (CPU) enquanto a A100 calcula
-    o batch atual — zera tempo ocioso de I/O/CPU mantendo state_dict 100% exato!
-    """
     def __init__(self, loader, prefetch=4, pin_mem=False):
         self.loader = loader
         self.pin_mem = pin_mem
@@ -312,17 +287,11 @@ print(f"Carregando {NUM_VAL_BATCHES} batches fixos de validação em memória...
 val_batches_fixos = [next(val_loader) for _ in range(NUM_VAL_BATCHES)]
 print(f"✅ Validação pronta ({len(val_batches_fixos)} batches de {min(BATCH_SIZE, 8)}x{CONTEXT_LENGTH} tokens, zero leakage!).")
 
-# ==========================================================
-# 3. CONFIGURAR DISPOSITIVO
-# ==========================================================
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 use_bf16 = torch.cuda.is_bf16_supported() if device.type == "cuda" else False
 gpu_name = torch.cuda.get_device_name(0) if device.type == "cuda" else "CPU"
 print(f"\nDispositivo: {device} ({gpu_name}) | BF16 habilitado: {use_bf16}")
 
-# ==========================================================
-# 4. ARQUITETURA DO MODELO WAR (100% COMPATÍVEL COM CHECKPOINTS)
-# ==========================================================
 d_model = 1536
 context_length = CONTEXT_LENGTH
 n_heads = 12
@@ -428,7 +397,6 @@ class GPT(nn.Module):
 
     @torch.compiler.disable
     def _fused_loss(self, x, targets):
-        # Converte o peso para o dtype de x (bf16 sob autocast) preservando gradiente no Weight Tying!
         w = self.lm_head.weight.to(x.dtype)
         return self.fused_ce(w, x.reshape(-1, x.size(-1)), targets.reshape(-1))
 
@@ -466,10 +434,6 @@ gpt = GPT(d_model, n_heads, n_blocks, vocab_size, context_length).to(device)
 n_params = sum(p.numel() for p in gpt.parameters())
 print(f"Parâmetros únicos: {n_params / 1e6:.2f}M")
 
-# ==========================================================
-# 5. OTIMIZADOR (2 GRUPOS: DECAY SÓ EM 2D) + MIGRAÇÃO SEGURA + WSD
-# ==========================================================
-# Padrão LLaMA/Qwen: weight_decay=0.1 só em matrizes 2D; 0.0 em RMSNorm e biases!
 decay_params = [p for p in gpt.parameters() if p.requires_grad and p.ndim >= 2]
 nodecay_params = [p for p in gpt.parameters() if p.requires_grad and p.ndim < 2]
 print(
@@ -483,25 +447,19 @@ optimizer = torch.optim.AdamW(
         {"params": nodecay_params, "weight_decay": 0.0},
     ],
     lr=LR_PEAK,
-    betas=(0.9, 0.95),  # Mais responsivo que (0.95, 0.99)
+    betas=(0.9, 0.95),
     eps=1e-8,
     fused=(device.type == "cuda"),
 )
 
 
 def carregar_otimizador_compativel(opt, model, opt_state_dict):
-    """
-    Restaura o estado do AdamW mesmo quando o checkpoint antigo tinha 1 único param_group
-    e o otimizador novo tem 2 grupos (decay / no_decay), preservando exp_avg e exp_avg_sq
-    e já aplicando os novos betas=(0.9, 0.95) e weight_decay!
-    """
     old_groups = opt_state_dict.get("param_groups", [])
     old_lr = float(old_groups[0].get("lr", LR_PEAK)) if old_groups else LR_PEAK
 
     if len(old_groups) == len(opt.param_groups):
         opt.load_state_dict(opt_state_dict)
     elif len(old_groups) == 1 and len(opt.param_groups) == 2:
-        # Mapeia cada parâmetro na ordem original de model.parameters() -> novo índice nos 2 grupos
         all_params = [p for p in model.parameters() if p.requires_grad]
         old_idx_by_pid = {id(p): idx for idx, p in enumerate(all_params)}
         new_ordered_params = [p for g in opt.param_groups for p in g["params"]]
@@ -513,7 +471,6 @@ def carregar_otimizador_compativel(opt, model, opt_state_dict):
             if old_idx in old_state:
                 migrated_state[new_idx] = old_state[old_idx]
 
-        # Constroi param_groups compativeis com os novos hiperparametros
         new_groups_sd = []
         cursor = 0
         for g in opt.param_groups:
@@ -528,7 +485,6 @@ def carregar_otimizador_compativel(opt, model, opt_state_dict):
     else:
         raise ValueError(f"Número inesperado de grupos no checkpoint: {len(old_groups)}")
 
-    # Garante aplicação dos novos hiperparâmetros (betas, weight_decay, initial_lr)
     opt.param_groups[0]["weight_decay"] = 0.1
     opt.param_groups[1]["weight_decay"] = 0.0
     for g in opt.param_groups:
@@ -565,7 +521,6 @@ if os.path.exists(backup_path):
             if saved_opt_kind != "torch_fp32":
                 print(f"🔄 Checkpoint veio do Kaggle ({saved_opt_kind}): pesos 100% restaurados, iniciando AdamW FP32 limpo!")
 
-        # Se veio do schedule antigo (sem wsd_meta), ativa 1 único re-warmup suave de 500 steps
         wsd_meta = ckpt.get("wsd_meta")
         if isinstance(wsd_meta, dict) and "rewarmup_start_step" in wsd_meta:
             rewarmup_start_step = wsd_meta["rewarmup_start_step"]
@@ -607,31 +562,20 @@ for g in optimizer.param_groups:
 
 
 def wsd_lr_lambda(step):
-    """
-    Warmup-Stable-Decay (WSD — usado no DeepSeek / MiniCPM / OLMo-2):
-      - Se iniciou do zero: warmup 0..2000 até 1.0 (LR_PEAK)
-      - Se retomou do schedule antigo: re-warmup suave por 500 steps até 1.0 (LR_PEAK)
-      - Fase Estável: mantém 1.0 (LR_PEAK) até DECAY_START_STEP (~13.1B tokens)
-      - Fase Decay: cosseno suave de LR_PEAK até LR_MIN nos últimos 15k steps (~2B tokens)
-    """
     s = max(0, int(step))
     min_ratio = LR_MIN / LR_PEAK
 
-    # Warmup inicial (só se treinando do zero)
     if rewarmup_start_step is None and s < 2000:
         return max(0.05, float(s) / 2000.0)
 
-    # Re-warmup suave único na transição pro WSD (quando REWARMUP_STEPS > 0)
     if rewarmup_start_step is not None and REWARMUP_STEPS > 0 and s < rewarmup_start_step + REWARMUP_STEPS:
         start_ratio = max(min_ratio, min(1.0, rewarmup_start_lr / LR_PEAK))
         frac = float(max(0, s - rewarmup_start_step)) / float(max(1, REWARMUP_STEPS))
         return start_ratio + (1.0 - start_ratio) * frac
 
-    # Fase estável (Stable)
     if s < DECAY_START_STEP:
         return 1.0
 
-    # Fase de decay final (Cosine)
     progress = min(1.0, float(s - DECAY_START_STEP) / float(max(1, TOTAL_STEPS - DECAY_START_STEP)))
     return min_ratio + (1.0 - min_ratio) * 0.5 * (1.0 + math.cos(math.pi * progress))
 
@@ -668,7 +612,6 @@ def salvar_checkpoint_completo(passo, val_perda=None):
     }
     tokens_vistos = passo * TOKENS_PER_STEP
 
-    # 1. Backup completo (10.5 GB) para retomada exata no Colab
     payload = {
         "step": passo,
         "tokens_seen": tokens_vistos,
@@ -687,7 +630,6 @@ def salvar_checkpoint_completo(passo, val_perda=None):
     torch.save(payload, tmp_full)
     os.replace(tmp_full, backup_path)
 
-    # 2. Cópia leve só de pesos em BF16 (~1.6 GB) para baixar rápido no PC / motor C!
     payload_infer = {
         "step": passo,
         "tokens_seen": tokens_vistos,
@@ -707,9 +649,6 @@ def salvar_checkpoint_completo(passo, val_perda=None):
     )
 
 
-# ==========================================================
-# 6. LOOP DE TREINAMENTO (COM PROTEÇÃO ANTI-NaN E TELEMETRIA)
-# ==========================================================
 train_steps, losses = [], []
 val_steps, val_losses = [], []
 ultimo_val_loss = None
@@ -785,9 +724,6 @@ except KeyboardInterrupt:
 finally:
     prefetcher.stop()
 
-# ==========================================================
-# 7. SALVAMENTO FINAL E GRÁFICO
-# ==========================================================
 print("\nFinalizando backups e salvando gráfico...")
 if step != ultimo_step_salvo:
     salvar_checkpoint_completo(step, val_perda=ultimo_val_loss)

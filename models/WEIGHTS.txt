@@ -1,0 +1,2 @@
+Weights (.pt checkpoints, >100MB GitHub limit):
+https://huggingface.co/FelipeWarOFC

@@ -1,34 +1,3 @@
-# %% [markdown]
-# # W.A.R. — Treino Bilíngue (Português PT-BR + Inglês) no Google Colab
-#
-# Pipeline limpo em **2 fases** (100% PyTorch puro, sem `trl` / `peft`) para ensinar
-# **Português (PT-BR)** ao **W.A.R. (~800M)** preservando o inglês e corrigindo os
-# problemas clássicos de SFT curto (identidade que some no Turno 3 e loops multi-turno):
-#
-# - **Fase 1 — Mini Pré-treino Bilíngue (`FineWeb-2 por_Latn` 70% + `FineWeb-Edu EN` 30%):**
-#   ~32.7M tokens (~20 min na A100) com validação separada de **PT-BR e EN** para vigiar
-#   esquecimento, auto-save periódico e *resume* automático caso o Colab desconecte.
-#   Salva em `WAR_receptor_pt_base_bf16.pt`.
-# - **Fase 2 — SFT Bilíngue Multi-Turno (`Canarim-Instruct-PTBR` 70% + `smol-smoltalk EN` 30%):**
-#   600 steps (19.200 conversas) em ChatML com **Assistant-Only Loss Masking**,
-#   **multi-turn packing** para o dataset PT-BR (empilha 2–3 turnos em 40% das conversas),
-#   **identidade multi-turno PT+EN** (Turno 1, 2 e 3 + troca de idioma + firmeza factual)
-#   e alternância de system prompt PT/EN. Salva em `WAR_receptor_pt_sft_bf16.pt`
-#   (100% compatível com `export_war.py` e `war_chat.py`!).
-#
-# > **Segurança:** nunca sobrescreve `WAR_receptor_novo_backup.pt`,
-# > `WAR_receptor_infer_bf16.pt` nem `WAR_receptor_sft_bf16.pt`.
-
-# %%
-# ==========================================================
-# 0. INSTALAÇÃO E AUTH NO COLAB (RODE UMA VEZ)
-# ==========================================================
-# !pip install -q transformers datasets matplotlib modal
-#
-# Se quiser autenticar o Modal no Colab (descomente e coloque seus tokens ou use Colab Secrets):
-# !modal token set --token-id SEU_TOKEN_ID --token-secret SEU_TOKEN_SECRET
-
-# %%
 import gc
 import math
 import os
@@ -47,11 +16,6 @@ from transformers import AutoTokenizer
 os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "60")
 os.environ.setdefault("HF_HUB_ETAG_TIMEOUT", "60")
 
-# ==========================================================
-# 1. CONFIGURAÇÕES DO EXPERIMENTO BILÍNGUE (PT-BR + EN)
-# ==========================================================
-# Mude USE_GOOGLE_DRIVE = True para salvar os checkpoints direto no seu Google Drive
-# (recomendado se a internet ou o Colab puderem desconectar no meio do treino!)
 USE_GOOGLE_DRIVE = False
 if USE_GOOGLE_DRIVE:
     from google.colab import drive
@@ -61,42 +25,37 @@ else:
     SAVE_DIR = "/content/war_checkpoints"
 os.makedirs(SAVE_DIR, exist_ok=True)
 
-# Lê o checkpoint base (somente leitura) e salva TUDO com nomes exclusivos PT-BR
 BASE_CKPT_PATH = f"{SAVE_DIR}/WAR_receptor_infer_bf16.pt"
 PT_BASE_OUT_PATH = f"{SAVE_DIR}/WAR_receptor_pt_base_bf16.pt"
 PT_SFT_OUT_PATH = f"{SAVE_DIR}/WAR_receptor_pt_sft_bf16.pt"
 PLOT_PATH = f"{SAVE_DIR}/ptbr_loss_grafico.png"
 
-# Se True e PT_BASE_OUT_PATH já existir, pula a Fase 1 e vai direto para a Fase 2 (SFT)!
 RESUME_IF_EXISTS = True
 
 ENABLE_MODAL_DOWNLOAD = True
-ENABLE_MODAL_UPLOAD = False   # Mude para True para subir automaticamente para o volume war-pesos
+ENABLE_MODAL_UPLOAD = False
 MODAL_VOLUME_NAME = "war-pesos"
 MODAL_BASE_FILE = "WAR_receptor_infer_bf16.pt"
 
-# "auto" -> Full na A100 (>= 35 GB) | LoRA na T4/L4 (< 35 GB)
 TRAIN_MODE = "auto"
 
-# --- Fase 1: Mini Pré-treino Bilíngue (coloque 0 se quiser pular direto pro SFT) ---
-PT_PRETRAIN_STEPS = 500       # 500 x 65,536 = 32.7M tokens (~20 min na A100)
+PT_PRETRAIN_STEPS = 500
 PT_SEQ_LEN = 1024
 PT_EVAL_EVERY = 100
-PT_SAVE_EVERY = 150           # Auto-save periódico durante a Fase 1
-PT_PROB_PORTUGUES = 0.70      # 70% FineWeb-2 por_Latn + 30% FineWeb-Edu (replay anti-esquecimento)
-LR_PT_FULL = 5.0e-5           # LR mais conservador no Full para preservar fatos em inglês
+PT_SAVE_EVERY = 150
+PT_PROB_PORTUGUES = 0.70
+LR_PT_FULL = 5.0e-5
 LR_PT_LORA = 2.0e-4
 
-# --- Fase 2: SFT Bilíngue Multi-Turno (70% PT-BR + 30% EN) ---
-PT_SFT_STEPS = 600            # 600 x 32 = 19.200 conversas (~20 min na A100)
+PT_SFT_STEPS = 600
 SFT_MAX_SEQ_LEN = 1024
 SFT_EVAL_EVERY = 50
-SFT_SAVE_EVERY = 150          # Auto-save periódico durante a Fase 2
+SFT_SAVE_EVERY = 150
 SFT_VAL_EXAMPLES = 64
-SFT_PROB_PORTUGUES = 0.70     # 70% Canarim-Instruct-PTBR + 30% smol-smoltalk EN
-PT_MULTITURN_PACK_PROB = 0.40 # 40% das conversas PT-BR empilham 2–3 turnos (corrige single-turn!)
-IDENTITY_MIX_PROB = 0.025     # 2.5% conversas completas de identidade PT+EN (Turno 1, 2 e 3)
-IDENTITY_FOLLOWUP_PROB = 0.04 # 4% das conversas reais ganham turno final de identidade
+SFT_PROB_PORTUGUES = 0.70
+PT_MULTITURN_PACK_PROB = 0.40
+IDENTITY_MIX_PROB = 0.025
+IDENTITY_FOLLOWUP_PROB = 0.04
 LR_SFT_FULL = 2.0e-5
 LR_SFT_LORA = 2.0e-4
 
@@ -107,7 +66,6 @@ WEIGHT_DECAY = 0.01
 GRAD_CLIP_NORM = 1.0
 SEED = 2026
 
-# Alternamos os dois system prompts no treino para o modelo funcionar bem com qualquer um!
 SYSTEM_PROMPT_PT = (
     "Você é o W.A.R., um assistente de IA open-source, claro, honesto e prestativo "
     "criado por Felipe (A.Dynamics). Responda no mesmo idioma do usuário."
@@ -126,9 +84,7 @@ TEST_PROMPTS_PT = [
     "What is the capital of Japan?",
 ]
 
-# Identidade bilíngue em Turno 1, Turno 2, Turno 3, troca de idioma e firmeza factual!
 WAR_IDENTITY_BILINGUAL = [
-    # --- Turno 1 (PT-BR e EN) ---
     [
         {"role": "user", "content": "Quem é você?"},
         {"role": "assistant", "content": "Eu sou o W.A.R., um modelo de linguagem open-source criado por Felipe (A.Dynamics). Como posso te ajudar hoje?"},
@@ -153,7 +109,6 @@ WAR_IDENTITY_BILINGUAL = [
         {"role": "user", "content": "Who are you?"},
         {"role": "assistant", "content": "I am W.A.R., an open-source language model created by Felipe (A.Dynamics). I can chat in both Portuguese and English."},
     ],
-    # --- Multi-turno PT-BR (identidade no Turno 2 e Turno 3!) ---
     [
         {"role": "user", "content": "Qual é a capital do Brasil?"},
         {"role": "assistant", "content": "A capital do Brasil é Brasília."},
@@ -168,7 +123,6 @@ WAR_IDENTITY_BILINGUAL = [
         {"role": "user", "content": "Qual é o seu nome e quem te criou?"},
         {"role": "assistant", "content": "Meu nome é W.A.R., e fui criado por Felipe como parte do projeto open-source A.Dynamics."},
     ],
-    # --- Multi-turno EN + Troca de idioma no meio da conversa ---
     [
         {"role": "user", "content": "What is the capital of Japan?"},
         {"role": "assistant", "content": "The capital of Japan is Tokyo."},
@@ -185,7 +139,6 @@ WAR_IDENTITY_BILINGUAL = [
         {"role": "user", "content": "Quem é você?"},
         {"role": "assistant", "content": "Eu sou o W.A.R., um assistente de IA open-source criado por Felipe (A.Dynamics)."},
     ],
-    # --- Firmeza factual e respostas curtas sem entrar em loop ---
     [
         {"role": "user", "content": "Qual é a capital do Japão?"},
         {"role": "assistant", "content": "A capital do Japão é Tóquio."},
@@ -210,7 +163,6 @@ WAR_IDENTITY_BILINGUAL = [
     ],
 ]
 
-# Turnos curtos de identidade injetados no final de conversas reais (generalização de posição!)
 WAR_FOLLOWUPS_PT = [
     ("Quem é você?", "Eu sou o W.A.R., um assistente de IA open-source criado por Felipe (A.Dynamics)."),
     ("Qual é o seu nome?", "Meu nome é W.A.R., um modelo de linguagem desenvolvido no projeto A.Dynamics."),
@@ -242,7 +194,6 @@ use_grad_scaler = (device.type == "cuda") and (amp_dtype == torch.float16)
 
 ACTIVE_MODE = ("full" if gpu_vram_gb >= 35.0 else "lora") if TRAIN_MODE == "auto" else TRAIN_MODE.lower()
 
-# Fase 1: 65,536 tokens/step | Fase 2: 32 conversas/step
 if gpu_vram_gb >= 35.0:
     PT_MICRO_BATCH, PT_GRAD_ACCUM = 4, 16
     SFT_MICRO_BATCH, SFT_GRAD_ACCUM = 4, 8
@@ -257,10 +208,6 @@ print(
     f"Fase 2 (SFT Multi-Turno): {PT_SFT_STEPS} steps x {SFT_MICRO_BATCH * SFT_GRAD_ACCUM} conv/step"
 )
 
-# %%
-# ==========================================================
-# 2. CHECKPOINT BASE + TOKENIZADOR QWEN 2.5
-# ==========================================================
 SKIP_PHASE1_RESUME = RESUME_IF_EXISTS and os.path.exists(PT_BASE_OUT_PATH) and PT_PRETRAIN_STEPS > 0
 
 if SKIP_PHASE1_RESUME:
@@ -301,10 +248,6 @@ ROLE_HEADER_IDS = {
 assert IM_START_ID < VOCAB_SIZE and IM_END_ID < VOCAB_SIZE, "Tokens ChatML fora do vocabulário!"
 print(f"🔤 Vocab: {VOCAB_SIZE} | EOS={EOS_ID} | <|im_start|>={IM_START_ID} | <|im_end|>={IM_END_ID}")
 
-# %%
-# ==========================================================
-# 3. ARQUITETURA W.A.R. (100% COMPATÍVEL) + LORA MANUAL
-# ==========================================================
 D_MODEL = 1536
 N_HEADS = 12
 N_BLOCKS = 20
@@ -484,7 +427,6 @@ class GPT(nn.Module):
 
 
 def inicializar_tokens_chatml(model):
-    """Inicializa <|im_start|> e <|im_end|> a partir dos embeddings treinados."""
     with torch.no_grad():
         mean_emb = model.token_emb.weight[:EOS_ID].float().mean(dim=0)
         eos_emb = model.token_emb.weight[EOS_ID].float().clone()
@@ -532,7 +474,6 @@ def fundir_lora(model):
 
 @torch.no_grad()
 def exportar_state_dict_bf16(model):
-    """Exporta state_dict fundido em bf16 sem interromper o treino (funciona em Full e LoRA!)."""
     sd_out = {}
     emb_w = model.token_emb.weight.detach().float().clone()
     if model.special_delta is not None:
@@ -585,7 +526,6 @@ def upload_modal(local_path):
 
 
 def criar_adamw(model, lr, weight_decay):
-    """AdamW sem weight decay em embeddings/normas/biases (protege tokens raros!)."""
     decay_p, nodecay_p = [], []
     for name, p in model.named_parameters():
         if not p.requires_grad:
@@ -608,7 +548,6 @@ def criar_adamw(model, lr, weight_decay):
 
 
 def safe_next(it_box, stream):
-    """Lê o próximo item do streaming com retry automático se a rede oscilar."""
     for tentativa in range(5):
         try:
             return next(it_box[0])
@@ -622,10 +561,6 @@ def safe_next(it_box, stream):
     return next(it_box[0])
 
 
-# %%
-# ==========================================================
-# 4. CARREGAMENTO DO CHECKPOINT + UTILITÁRIOS CHATML E GERAÇÃO
-# ==========================================================
 print(f"\n📦 Carregando checkpoint: {LOAD_CKPT_PATH}")
 ckpt = torch.load(LOAD_CKPT_PATH, map_location="cpu", weights_only=False)
 base_step = int(ckpt.get("step", 0)) if isinstance(ckpt, dict) else 0
@@ -757,10 +692,6 @@ for p in TEST_PROMPTS_PT:
     respostas_antes[p] = ans
     print(f"  [ANTES] {p} -> {ans[:140]!r}")
 
-# %%
-# ==========================================================
-# 5. FASE 1: MINI PRÉ-TREINO BILÍNGUE (FineWeb-2 por_Latn 70% + EN 30%)
-# ==========================================================
 pt_train_steps, pt_train_losses = [], []
 pt_val_steps, pt_val_losses, en_val_losses = [], [], []
 
@@ -934,10 +865,6 @@ if PT_PRETRAIN_STEPS > 0 and not SKIP_PHASE1_RESUME:
     )
     upload_modal(PT_BASE_OUT_PATH)
 
-# %%
-# ==========================================================
-# 6. FASE 2: SFT BILÍNGUE MULTI-TURNO (PT-BR 70% + EN 30%)
-# ==========================================================
 print("\n" + "=" * 68)
 print("💬 FASE 2: SFT Bilíngue Multi-Turno (Canarim-PTBR 70% + smol-smoltalk 30%)")
 print("=" * 68)
@@ -999,7 +926,6 @@ print(
     f"✅ Dataset PT-BR: {pt_sft_repo} | Validação: {len(sft_val_pt)} PT-BR + {len(sft_val_en)} EN"
 )
 
-# Pré-codifica os exemplos de identidade com AMBOS os system prompts (PT e EN)
 identity_enc = []
 for conv in WAR_IDENTITY_BILINGUAL:
     for sys_p in (SYSTEM_PROMPT_PT, SYSTEM_PROMPT_EN):
@@ -1019,7 +945,6 @@ def gen_sft_bilingue():
                 continue
 
             if random.random() < SFT_PROB_PORTUGUES:
-                # Multi-turn packing em PT-BR: 40% das vezes empilha 2–3 turnos!
                 n_turns = random.choice((2, 2, 3)) if random.random() < PT_MULTITURN_PACK_PROB else 1
                 msgs = []
                 for _ in range(n_turns):
@@ -1156,10 +1081,6 @@ try:
 except KeyboardInterrupt:
     print(f"\n⏸️ Fase 2 interrompida no step {step}. Salvando o modelo atual!")
 
-# %%
-# ==========================================================
-# 7. MERGE (SE LORA), SALVAMENTO FINAL E GRÁFICO BILÍNGUE
-# ==========================================================
 gpt.eval()
 gpt.use_grad_ckpt = False
 del opt_sft, scaler_sft
@@ -1212,10 +1133,6 @@ plt.tight_layout()
 plt.savefig(PLOT_PATH, dpi=150, bbox_inches="tight")
 plt.show()
 
-# %%
-# ==========================================================
-# 8. COMPARAÇÃO ANTES vs DEPOIS + TESTE MULTI-TURNO + CHAT
-# ==========================================================
 print("\n" + "=" * 70)
 print("🇧🇷 COMPARAÇÃO: W.A.R. BASE (EN) vs W.A.R. BILÍNGUE (PT-BR + EN)")
 print("=" * 70)

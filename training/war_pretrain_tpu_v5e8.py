@@ -10,9 +10,6 @@ import sys
 import threading
 import time
 
-# ==========================================================
-# 0. AMBIENTE TPU (PJRT) — PRECISA SER SETADO ANTES DO XLA
-# ==========================================================
 os.environ.setdefault("PJRT_DEVICE", "TPU")
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "60")
@@ -50,9 +47,6 @@ except ImportError:
     HAS_XLA = False
 
 
-# ==========================================================
-# 1. CONFIGURAÇÕES GERAIS (KAGGLE TPU v5e-8 + MODAL SYNC)
-# ==========================================================
 SAVE_DIR = "/tmp/war_checkpoints" if os.path.isdir("/tmp") else "/kaggle/working/war_checkpoints"
 PLOT_OUT_DIR = "/kaggle/working" if os.path.isdir("/kaggle/working") else SAVE_DIR
 STOP_FLAG_FILE = os.path.join(SAVE_DIR, ".war_tpu_stop.flag")
@@ -62,25 +56,18 @@ MODAL_VOLUME_NAME = os.environ.get("WAR_MODAL_VOLUME", "war-pesos")
 DATASET_SEED = 2026
 USE_FINEWEB_EDU = True
 
-# Mantém EXATAMENTE 131,072 tokens/step (100% compatível com Colab e Kaggle T4!)
-# Em TPU v5e-8 (8 chips): micro_batch=2 x 8 chips x grad_accum=4 x 2048 = 131,072 tok/step!
 CONTEXT_LENGTH = 2048
 PACK_LENGTH = CONTEXT_LENGTH + 1
 MICRO_BATCH_SIZE = int(os.environ.get("WAR_MICRO_BATCH", "2"))
 TARGET_TOKENS_PER_STEP = 131_072
 TOKENS_PER_STEP = TARGET_TOKENS_PER_STEP
 
-# Validação: 80 sequências fixas (exatamente as mesmas do Colab e da T4, divididas nos 8 chips!)
 NUM_VAL_SEQS = 80
 VAL_SKIP_DOCS = 1000
 
-# Chunked Cross-Entropy: 512 tokens -> apenas ~310 MB de pico na HBM (matematicamente exato!)
 CE_CHUNK_SIZE = int(os.environ.get("WAR_CE_CHUNK", "512"))
 USE_GRAD_CKPT = os.environ.get("WAR_TPU_CKPT", "1") == "1"
 
-# Schedule WSD (Warmup-Stable-Decay)
-# Dica: na TPU v5e-8 você fecha 43k steps em ~4-5h! Para ir além (ex.: 8B-10B tokens),
-# basta subir WAR_TOTAL_STEPS (ex.: 65000) e WAR_DECAY_START (ex.: 61000) na Célula 3.
 TOTAL_STEPS = int(os.environ.get("WAR_TOTAL_STEPS", "43000"))
 DECAY_START_STEP = int(os.environ.get("WAR_DECAY_START", "40500"))
 LR_PEAK = float(os.environ.get("WAR_LR_PEAK", "1.0e-4"))
@@ -88,7 +75,6 @@ LR_MIN = float(os.environ.get("WAR_LR_MIN", "1.0e-5"))
 OPT_RESET_WARMUP = 100
 GRAD_CLIP_NORM = 1.0
 
-# Na TPU v5e-8 (~55k-85k tok/s), 500 steps (~65.5M tokens) levam ~13-20 min
 SAVE_EVERY_STEPS = int(os.environ.get("WAR_SAVE_EVERY", "500"))
 LOG_EVERY_STEPS = int(os.environ.get("WAR_LOG_EVERY", "10"))
 MAX_SESSION_HOURS = float(os.environ.get("WAR_MAX_HOURS", "8.5"))
@@ -98,16 +84,12 @@ backup_path = os.path.join(SAVE_DIR, "WAR_receptor_novo_backup.pt")
 infer_bf16_path = os.path.join(SAVE_DIR, "WAR_receptor_infer_bf16.pt")
 plot_path = os.path.join(PLOT_OUT_DIR, "loss_grafico_tpu.png")
 
-# Arquitetura W.A.R. 800M (100% compatível com Colab, Kaggle T4 e Motor C!)
-D_MODEL = 1536   # 12 x 128 (alinhado ao MXU 128x128 da TPU v5e!)
-N_HEADS = 12     # d_head = 128
+D_MODEL = 1536
+N_HEADS = 12
 N_BLOCKS = 20
-HIDDEN_DIM = 4096  # 32 x 128
+HIDDEN_DIM = 4096
 
 
-# ==========================================================
-# 2. HELPERS XLA (COMPATÍVEIS COM torch_xla 2.2 → 2.6+)
-# ==========================================================
 def get_xla_device():
     if not HAS_XLA:
         return torch.device("cpu")
@@ -164,7 +146,6 @@ def xla_all_gather(tensor):
     return xm.all_gather(tensor, dim=0, pin_layout=False)
 
 
-# Wrapper seguro para gradient checkpointing em qualquer versão do torch_xla
 _XLA_CKPT_ACCEPTS_REENTRANT = False
 if xla_checkpoint is not None:
     try:
@@ -185,9 +166,6 @@ def grad_checkpoint(fn, *args):
     return torch_checkpoint(fn, *args, use_reentrant=False)
 
 
-# ==========================================================
-# 3. DATASET EM STREAMING (SHARDING EM 8 CHIPS SEM DUPLICAÇÃO)
-# ==========================================================
 if USE_FINEWEB_EDU:
     DATASET_REPO = "HuggingFaceFW/fineweb-edu"
     DATASET_CONFIG = "sample-100BT"
@@ -239,7 +217,6 @@ class StatefulBatchLoader:
                 doc_idx = self.docs_seen
                 self.docs_seen += 1
 
-                # Em 8 chips TPU: cada rank tokeniza apenas doc_idx % 8 == rank (zero duplicação!)
                 if self.world_size > 1 and (doc_idx % self.world_size) != self.rank:
                     continue
 
@@ -296,7 +273,6 @@ class StatefulBatchLoader:
 
 
 class AsyncBatchPrefetcher:
-    """Thread produtora em CPU para manter os 8 chips da TPU sempre alimentados."""
     def __init__(self, loader, prefetch=16):
         self.loader = loader
         self.q = queue.Queue(maxsize=prefetch)
@@ -353,9 +329,6 @@ class AsyncBatchPrefetcher:
             self._thread.join(timeout=2.0)
 
 
-# ==========================================================
-# 4. ARQUITETURA W.A.R. (100% COMPATÍVEL + BF16 NATIVO TPU)
-# ==========================================================
 def rotate_half(x):
     x1, x2 = x[..., : x.shape[-1] // 2], x[..., x.shape[-1] // 2 :]
     return torch.cat((-x2, x1), dim=-1)
@@ -398,7 +371,6 @@ class RMSNorm(nn.Module):
         self.weight = nn.Parameter(torch.ones(d_model))
 
     def forward(self, x):
-        # Mantém variância em FP32 para máxima estabilidade numérica
         x_f32 = x.float()
         norm_x = x_f32 * torch.rsqrt(x_f32.pow(2).mean(-1, keepdim=True) + self.eps)
         return (norm_x * self.weight.float()).to(x.dtype)
@@ -505,18 +477,7 @@ class GPT(nn.Module):
             torch.nn.init.normal_(block.ffn.w2.weight, mean=0.0, std=residual_std)
 
 
-# ==========================================================
-# 5. OTIMIZADOR ZeRO-1 PURO EM XLA (FP32-MASTER + BF16-COMPUTE)
-# ==========================================================
 class ShardedAdamW:
-    """
-    ZeRO-1 escrito de forma explícita e sem caixas-pretas para TPU v5e-8 (16 GB HBM/chip):
-    - Os pesos ativos do modelo ficam em bfloat16 (1.60 GB/chip) -> MXU nativo!
-    - Master weights FP32 + momentos AdamW (m, v) FP32 ficam fatiados nos 8 chips (1.20 GB/chip!).
-    - LR e correções de viés entram como tensores [3] -> ZERO recompilação XLA no warmup/decay!
-    - Matematicamente 100% equivalente ao torch.optim.AdamW FP32 do Colab A100
-      e com state_dict() 100% compatível com optimizer_kind='torch_fp32'!
-    """
 
     def __init__(
         self,
@@ -540,7 +501,6 @@ class ShardedAdamW:
         self.compute_dtype = compute_dtype
         self.step_count = 0
 
-        # Mesma exata ordenação do Colab / T4: primeiro ndim>=2 (decay), depois ndim<2 (nodecay)
         named_unique = [(n, p) for n, p in model.named_parameters() if p.requires_grad]
         decay_entries = [(n, p, weight_decay) for n, p in named_unique if p.ndim >= 2]
         nodecay_entries = [(n, p, 0.0) for n, p in named_unique if p.ndim < 2]
@@ -585,7 +545,6 @@ class ShardedAdamW:
                 }
             )
 
-        # Converte pesos ativos do modelo para compute_dtype (BF16 na TPU!) preservando weight tying
         with torch.no_grad():
             for p in self.params:
                 p.data = p.data.to(device=device, dtype=compute_dtype)
@@ -596,7 +555,6 @@ class ShardedAdamW:
         return [torch.zeros_like(p, dtype=torch.float32, device=self.device) for p in self.params]
 
     def load_master_weights_from_cpu_state_dict(self, cpu_sd):
-        """Carrega pesos FP32 exatos na fatia master de cada chip + ativa BF16 no modelo."""
         with torch.no_grad():
             for sh in self.shards:
                 t_cpu = cpu_sd[sh["name"]].detach().float().reshape(-1)
@@ -611,7 +569,6 @@ class ShardedAdamW:
                 self.model.lm_head.weight = self.model.token_emb.weight
 
     def load_torch_adamw_state_dict(self, opt_sd):
-        """Restaura momentos m/v diretamente de um torch.optim.AdamW FP32 (Colab ou TPU anterior)."""
         state = opt_sd.get("state", {})
         if len(state) != len(self.shards):
             raise ValueError(
@@ -644,19 +601,10 @@ class ShardedAdamW:
 
     @torch.no_grad()
     def step(self, acc_grads, lr_val, max_grad_norm=1.0):
-        """
-        Executa 1 passo completo dentro do grafo XLA (ZERO host sync!):
-        1) All-reduce da média dos gradientes FP32 entre os 8 chips
-        2) Clip global de norma FP32 (com guarda NaN/Inf sem .item()!)
-        3) Atualização AdamW FP32 apenas na fatia 1/8 deste chip
-        4) All-gather dos pesos atualizados em BF16 para os 8 chips
-        5) Zera acc_grads in-place
-        """
         self.step_count += 1
         bc1 = 1.0 - (self.beta1 ** self.step_count)
         bc2 = 1.0 - (self.beta2 ** self.step_count)
 
-        # Hiperparâmetros como tensor [3] do host -> evita recompilação XLA durante warmup e decay!
         hparams = torch.tensor(
             [float(lr_val), 1.0 / bc1, 1.0 / math.sqrt(bc2)],
             dtype=torch.float32,
@@ -666,10 +614,8 @@ class ShardedAdamW:
         step_size_t = lr_t * hparams[1]
         inv_sqrt_bc2_t = hparams[2]
 
-        # 1. All-reduce dos gradientes acumulados (média nos 8 chips)
         acc_grads = xla_all_reduce_sum(acc_grads, scale=1.0 / self.world_size)
 
-        # 2. Norma global FP32 + clip seguro contra NaN/Inf (100% no grafo XLA!)
         total_norm_sq = torch.zeros((), dtype=torch.float32, device=self.device)
         for g in acc_grads:
             total_norm_sq = total_norm_sq + (g * g).sum()
@@ -678,7 +624,6 @@ class ShardedAdamW:
         clip_coef = torch.clamp(max_grad_norm / (total_norm + 1e-6), max=1.0)
         safe_clip = torch.where(is_finite, clip_coef, torch.zeros_like(clip_coef))
 
-        # 3 & 4. Update AdamW FP32 por shard + all-gather BF16
         for sh, g_full in zip(self.shards, acc_grads):
             g_flat = g_full.reshape(-1)
             if sh["valid_len"] > 0:
@@ -690,21 +635,18 @@ class ShardedAdamW:
                     [g_piece, torch.zeros(sh["pad_len"], dtype=torch.float32, device=self.device)]
                 )
 
-            # Aplica clip e zera o gradiente se houver NaN/Inf (sem NaN * 0 = NaN!)
             g_sh = torch.where(is_finite, g_piece * safe_clip, torch.zeros_like(g_piece))
 
             master = sh["master"]
             m = sh["m"]
             v = sh["v"]
 
-            # Decoupled weight decay (pula se gradiente teve NaN/Inf)
             if sh["wd"] > 0.0:
                 decay_factor = torch.where(
                     is_finite, 1.0 - lr_t * sh["wd"], torch.ones_like(lr_t)
                 )
                 master.mul_(decay_factor)
 
-            # Momentos AdamW FP32 (se houver NaN/Inf no gradiente, mantém master, m e v 100% intactos!)
             m_next = m * self.beta1 + g_sh * (1.0 - self.beta1)
             v_next = v * self.beta2 + (g_sh * g_sh) * (1.0 - self.beta2)
             m.copy_(torch.where(is_finite, m_next, m))
@@ -713,22 +655,16 @@ class ShardedAdamW:
             update = torch.where(is_finite, step_size_t * (m / denom), torch.zeros_like(master))
             master.sub_(update)
 
-            # Reúne o peso atualizado em BF16 entre os 8 chips
             shard_active = master.to(self.compute_dtype)
             full_active = xla_all_gather(shard_active)
             sh["param"].data.copy_(full_active[: sh["numel"]].reshape_as(sh["param"]))
 
-            # 5. Zera acumulador de gradiente para o próximo step
             g_full.zero_()
 
         return total_norm
 
     @torch.no_grad()
     def gather_full_state_for_save(self, is_main, include_optimizer=True):
-        """
-        Reúne pesos master FP32 (e opcionalmente momentos m/v FP32 no formato padrão torch.optim.AdamW)
-        no rank 0 sem estourar HBM (sincroniza todos os ranks em lotes pequenos para zero deadlock!).
-        """
         model_sd = {} if is_main else None
         opt_state = {} if (is_main and include_optimizer) else None
 
@@ -737,7 +673,6 @@ class ShardedAdamW:
             shape = sh["param"].shape
             n = sh["numel"]
 
-            # Reúne um tensor por vez (w -> m -> v) para manter o pico de HBM < 1 GB!
             full_w = xla_all_gather(sh["master"])
             xla_sync()
             if is_main:
@@ -763,7 +698,6 @@ class ShardedAdamW:
                     }
 
         if is_main:
-            # Preserva entrada lm_head.weight (Weight Tying) idêntica ao raw_gpt.state_dict()
             if "token_emb.weight" in model_sd:
                 model_sd["lm_head.weight"] = model_sd["token_emb.weight"]
 
@@ -793,9 +727,6 @@ class ShardedAdamW:
         return model_sd, opt_sd
 
 
-# ==========================================================
-# 6. SCHEDULE WSD (IDÊNTICO AO COLAB E À T4!)
-# ==========================================================
 def compute_wsd_lr(step, start_step, opt_warmup_start_step):
     s = max(0, int(step))
     min_ratio = LR_MIN / LR_PEAK
@@ -819,9 +750,6 @@ def compute_wsd_lr(step, start_step, opt_warmup_start_step):
     return LR_PEAK * ratio
 
 
-# ==========================================================
-# 7. SINCRONIZAÇÃO MODAL (RODA APENAS NO RANK 0)
-# ==========================================================
 def baixar_backup_modal_se_preciso(log_fn=print):
     if not ENABLE_MODAL_SYNC or os.path.exists(backup_path):
         return
@@ -885,9 +813,6 @@ class ModalAsyncUploader:
         self._thread.start()
 
 
-# ==========================================================
-# 8. VALIDAÇÃO DISTRIBUÍDA NOS 8 CHIPS (EXATAS 80 SEQUÊNCIAS)
-# ==========================================================
 @torch.no_grad()
 def evaluate_distributed(model, local_val_batches, device, world_size):
     model.eval()
@@ -908,9 +833,6 @@ def evaluate_distributed(model, local_val_batches, device, world_size):
     return global_sum.item() / float(total_seqs)
 
 
-# ==========================================================
-# 9. WORKER PRINCIPAL (RODA EM CADA UM DOS 8 CHIPS DA TPU!)
-# ==========================================================
 def train_worker(index):
     device = get_xla_device()
     world_size = get_world_size()
@@ -921,7 +843,6 @@ def train_worker(index):
         if is_main:
             print(msg, flush=True)
 
-    # Garante parada limpa mesmo se os workers nascerem via 'spawn'
     def _worker_stop_handler(signum, frame):
         try:
             with open(STOP_FLAG_FILE, "w", encoding="utf-8") as f:
@@ -961,14 +882,12 @@ def train_worker(index):
     )
     log("=" * 72)
 
-    # 1. Tokenizador (já pré-cacheado no processo pai antes do spawn)
     tokenizer = AutoTokenizer.from_pretrained("Qwen/Qwen2.5-1.5B", use_fast=True)
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token_id = tokenizer.eos_token_id
     vocab_size = len(tokenizer)
     log(f"Tokenizador: {tokenizer.name_or_path} | Vocab: {vocab_size:,}")
 
-    # 2. Dataset em streaming (escalona levemente as 8 conexões para evitar rate-limit no HF)
     if world_size > 1 and rank > 0:
         time.sleep(rank * 0.25)
     log(f"Conectando ao {DATASET_REPO} ({DATASET_CONFIG}) em streaming ({world_size} shards)...")
@@ -983,7 +902,6 @@ def train_worker(index):
         allow_set_epoch=True, rank=rank, world_size=world_size, log_fn=log,
     )
 
-    # Validação fixa (exatamente as mesmas 80 sequências do Colab/T4, distribuídas entre os 8 chips!)
     val_per_chip = NUM_VAL_SEQS // world_size
     val_bs = 2 if (val_per_chip % 2 == 0 and MICRO_BATCH_SIZE >= 2) else 1
     log(f"Carregando {NUM_VAL_SEQS} sequências fixas de validação ({val_per_chip} seqs/chip, bs={val_bs})...")
@@ -991,7 +909,6 @@ def train_worker(index):
         load_dataset(DATASET_REPO, name=DATASET_CONFIG, split="train", streaming=True)
         .take(VAL_SKIP_DOCS)
     )
-    # Lê todas as 80 sequências em ordem determinística e cada chip fica com seu subconjunto i % world_size == rank
     val_loader_all = StatefulBatchLoader(
         val_dataset, tokenizer, 1, PACK_LENGTH,
         signature=DATASET_SIGNATURE, seed=DATASET_SEED,
@@ -999,7 +916,7 @@ def train_worker(index):
     )
     my_val_seqs = []
     for i in range(NUM_VAL_SEQS):
-        seq_t = next(val_loader_all)  # [1, PACK_LENGTH]
+        seq_t = next(val_loader_all)
         if (i % world_size) == rank:
             my_val_seqs.append(seq_t)
     local_val_batches = [
@@ -1010,7 +927,6 @@ def train_worker(index):
     xla_rendezvous("val_ready")
     log("✅ Validação distribuída pronta (zero leakage, 100% comparável ao Colab e à T4!).")
 
-    # 3. Modelo W.A.R. 800M + Otimizador ShardedAdamW ZeRO-1
     log("\nInicializando modelo W.A.R. 800M + ShardedAdamW ZeRO-1...")
     raw_gpt = GPT(
         D_MODEL, N_HEADS, N_BLOCKS, vocab_size, CONTEXT_LENGTH,
@@ -1032,7 +948,6 @@ def train_worker(index):
     )
     xla_sync()
 
-    # 4. Restauração em ondas (evita 8 processos carregarem 10 GB na RAM ao mesmo tempo!)
     start_step = 0
     optimizer_restaurado = False
     opt_warmup_start_step = None
@@ -1099,7 +1014,6 @@ def train_worker(index):
         if is_main:
             uploader.wait()
 
-        # Todos os 8 ranks participam do all_gather dos master weights e momentos!
         modelo_limpo, opt_sd = optimizer.gather_full_state_for_save(
             is_main=is_main, include_optimizer=True
         )
@@ -1109,7 +1023,7 @@ def train_worker(index):
             payload = {
                 "step": passo,
                 "tokens_seen": tokens_vistos,
-                "optimizer_kind": "torch_fp32",  # 100% compatível com TPU e Colab A100!
+                "optimizer_kind": "torch_fp32",
                 "model_state_dict": modelo_limpo,
                 "optimizer_state_dict": opt_sd,
                 "loader_state_dict": prefetcher.state_dict(),
@@ -1118,7 +1032,6 @@ def train_worker(index):
             if val_perda is not None:
                 payload["val_loss"] = val_perda
 
-            # Se espaço em /tmp estiver apertado (<14 GB), remove backup antigo antes de gravar o novo
             free_gb_now = shutil.disk_usage(SAVE_DIR).free / (1024 ** 3)
             if free_gb_now < 14.0 and os.path.exists(backup_path):
                 os.remove(backup_path)
@@ -1128,7 +1041,6 @@ def train_worker(index):
             torch.save(payload, tmp_full)
             os.replace(tmp_full, backup_path)
 
-            # Cópia leve só de pesos em BF16 (~1.92 GiB) para o PC / motor C!
             payload_infer = {
                 "step": passo,
                 "tokens_seen": tokens_vistos,
@@ -1153,7 +1065,6 @@ def train_worker(index):
 
         xla_rendezvous(f"save_done_{passo}")
 
-    # 5. Loop de treinamento (grafos fixos: 1 grafo micro-batch + 1 grafo optimizer!)
     acc_grads = optimizer.init_acc_grads()
     xla_sync()
 
@@ -1182,7 +1093,6 @@ def train_worker(index):
         for step in range(start_step + 1, TOTAL_STEPS + 1):
             accum_loss_t = torch.zeros((), dtype=torch.float32, device=device)
 
-            # A) Micro-batches (grafo fixo compilado 1 única vez!)
             for _ in range(grad_accum_steps):
                 batch_cpu = next(prefetcher)
                 batch_dev = batch_cpu.to(device)
@@ -1200,7 +1110,6 @@ def train_worker(index):
 
                 xla_sync()
 
-            # B) Passo do otimizador ZeRO-1 (2º grafo fixo — ZERO recompilação no warmup/decay!)
             lr_atual = compute_wsd_lr(step - 1, start_step, opt_warmup_start_step)
             accum_loss_t = xla_all_reduce_sum(accum_loss_t, scale=1.0 / (grad_accum_steps * world_size))
             grad_norm_t = optimizer.step(acc_grads, lr_val=lr_atual, max_grad_norm=GRAD_CLIP_NORM)
@@ -1232,7 +1141,6 @@ def train_worker(index):
                 t_window_start = time.perf_counter()
                 steps_in_window = 0
 
-            # C) Validação distribuída + Backup Modal
             if step % SAVE_EVERY_STEPS == 0:
                 val_loss = evaluate_distributed(raw_gpt, local_val_batches, device, world_size)
                 ultimo_val_loss = val_loss
@@ -1246,7 +1154,6 @@ def train_worker(index):
                 t_window_start = time.perf_counter()
                 steps_in_window = 0
 
-            # D) Parada limpa sincronizada (condição 100% determinística nos 8 ranks -> zero deadlock!)
             if (step % LOG_EVERY_STEPS == 0) or (step % SAVE_EVERY_STEPS == 0):
                 elapsed_h = (time.time() - t_session_start) / 3600.0
                 local_stop = 1.0 if (
@@ -1266,7 +1173,6 @@ def train_worker(index):
     finally:
         prefetcher.stop()
 
-    # 6. Salvamento final + gráfico de loss
     log("\nFinalizando backups e salvando gráfico...")
     if step != ultimo_step_salvo and step > start_step:
         val_loss = evaluate_distributed(raw_gpt, local_val_batches, device, world_size)
@@ -1299,9 +1205,6 @@ def train_worker(index):
     xla_rendezvous("all_done")
 
 
-# ==========================================================
-# 10. ENTRADA PRINCIPAL (PRÉ-CACHE + LAUNCH NOS 8 CHIPS)
-# ==========================================================
 def main():
     os.makedirs(SAVE_DIR, exist_ok=True)
     os.makedirs(PLOT_OUT_DIR, exist_ok=True)
@@ -1319,7 +1222,6 @@ def main():
     signal.signal(signal.SIGTERM, _handle_stop)
     signal.signal(signal.SIGINT, _handle_stop)
 
-    # Baixa backup da Modal e pré-cacheia o tokenizador ANTES de spawnar os 8 processos!
     baixar_backup_modal_se_preciso(log_fn=lambda m: print(m, flush=True))
     print("📦 Pré-carregando tokenizador Qwen2.5-1.5B no cache local...", flush=True)
     AutoTokenizer.from_pretrained("Qwen/Qwen2.5-1.5B", use_fast=True)

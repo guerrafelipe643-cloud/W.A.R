@@ -1,6 +1,5 @@
 import os
 
-# CRÍTICO: precisa ser setado ANTES do `import torch` para eliminar fragmentação na T4 (economiza ~1.6 GB)!
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "60")
 os.environ.setdefault("HF_HUB_ETAG_TIMEOUT", "60")
@@ -26,8 +25,6 @@ import matplotlib.pyplot as plt
 from transformers import AutoTokenizer
 from datasets import load_dataset
 
-# AdamW 8-bit economiza 4.8 GB de VRAM (essencial pra caber 800M + T=2048 na T4 de 15 GB!)
-# No Kaggle, rode antes: !pip install -q bitsandbytes modal
 try:
     import bitsandbytes as bnb
     HAS_BNB = True
@@ -35,9 +32,6 @@ except ImportError:
     bnb = None
     HAS_BNB = False
 
-# ==========================================================
-# 0. DETECÇÃO DDP (2x T4 via torchrun) OU 1x T4 DIRETO
-# ==========================================================
 WORLD_SIZE = int(os.environ.get("WORLD_SIZE", "1"))
 RANK = int(os.environ.get("RANK", "0"))
 LOCAL_RANK = int(os.environ.get("LOCAL_RANK", "0"))
@@ -53,10 +47,6 @@ if IS_DDP:
     except TypeError:
         dist.init_process_group(backend="nccl")
 
-# ==========================================================
-# 1. CONFIGURAÇÕES GERAIS (KAGGLE T4 x2 + MODAL SYNC)
-# ==========================================================
-# /tmp no Kaggle tem muito mais espaço livre que /kaggle/working (~19.5 GB)
 SAVE_DIR = "/tmp/war_checkpoints" if os.path.isdir("/tmp") else "/kaggle/working/war_checkpoints"
 PLOT_OUT_DIR = "/kaggle/working" if os.path.isdir("/kaggle/working") else SAVE_DIR
 os.makedirs(SAVE_DIR, exist_ok=True)
@@ -67,9 +57,6 @@ MODAL_VOLUME_NAME = "war-pesos"
 DATASET_SEED = 2026
 USE_FINEWEB_EDU = True
 
-# Mantém EXATAMENTE 131,072 tokens/step (100% compatível com o Colab!)
-# 2x T4: micro_batch=1 * 2 GPUs * grad_accum=32 * 2048 = 131,072 tok/step (~10.5 GB VRAM/GPU!)
-# 1x T4: micro_batch=1 * 1 GPU  * grad_accum=64 * 2048 = 131,072 tok/step
 CONTEXT_LENGTH = 2048
 PACK_LENGTH = CONTEXT_LENGTH + 1
 MICRO_BATCH_SIZE = int(os.environ.get("WAR_MICRO_BATCH", "1"))
@@ -78,30 +65,26 @@ assert TARGET_TOKENS_PER_STEP % (WORLD_SIZE * MICRO_BATCH_SIZE * CONTEXT_LENGTH)
 GRAD_ACCUM_STEPS = TARGET_TOKENS_PER_STEP // (WORLD_SIZE * MICRO_BATCH_SIZE * CONTEXT_LENGTH)
 TOKENS_PER_STEP = TARGET_TOKENS_PER_STEP
 
-# Validação: 80 batches x 1 = EXATAMENTE as mesmas 80 sequências (10x8) do Colab (VRAM mínima!)
 VAL_BATCH_SIZE = 1
 NUM_VAL_BATCHES = 80
 VAL_SKIP_DOCS = 1000
 
-# Chunk size da lm_head: 256 tokens = apenas 149 MB de pico (matematicamente exato!)
 CE_CHUNK_SIZE = 256
 
-# Schedule WSD (Warmup-Stable-Decay) sincronizado com o Colab (pode ajustar via env na Célula 4!)
-TOTAL_STEPS = int(os.environ.get("WAR_TOTAL_STEPS", "43000"))         # ~5.64B tokens totais
-DECAY_START_STEP = int(os.environ.get("WAR_DECAY_START", "40500"))    # Estável em 1.0e-4; depois cosine decay
+TOTAL_STEPS = int(os.environ.get("WAR_TOTAL_STEPS", "43000"))
+DECAY_START_STEP = int(os.environ.get("WAR_DECAY_START", "40500"))
 LR_PEAK = float(os.environ.get("WAR_LR_PEAK", "1.0e-4"))
 LR_MIN = float(os.environ.get("WAR_LR_MIN", "1.0e-5"))
-OPT_RESET_WARMUP = 100       # Micro-warmup suave (100 steps) só quando migrar Colab FP32 -> T4 8-bit
+OPT_RESET_WARMUP = 100
 GRAD_CLIP_NORM = 1.0
-SAVE_EVERY_STEPS = int(os.environ.get("WAR_SAVE_EVERY", "100"))       # ~30 min na T4 x2
-MAX_SESSION_HOURS = float(os.environ.get("WAR_MAX_HOURS", "11.2"))    # Para antes das 12h do Kaggle!
+SAVE_EVERY_STEPS = int(os.environ.get("WAR_SAVE_EVERY", "100"))
+MAX_SESSION_HOURS = float(os.environ.get("WAR_MAX_HOURS", "11.2"))
 FALLBACK_START_STEP = 34_400
 
 backup_path = f"{SAVE_DIR}/WAR_receptor_novo_backup.pt"
 infer_bf16_path = f"{SAVE_DIR}/WAR_receptor_infer_bf16.pt"
 plot_path = f"{PLOT_OUT_DIR}/loss_grafico_kaggle.png"
 
-# Precisão: T4 (sm_75) NÃO tem BF16 nativo -> usa FP16 + GradScaler (com RMSNorm e CE em FP32!)
 if device.type == "cuda":
     cc_major, cc_minor = torch.cuda.get_device_capability(device)
     gpu_name = torch.cuda.get_device_name(device)
@@ -131,7 +114,6 @@ def log(msg):
 
 
 def baixar_backup_modal_se_preciso():
-    """No rank 0, baixa o último checkpoint do volume war-pesos se não estiver no disco local."""
     if not IS_MAIN or not ENABLE_MODAL_SYNC or os.path.exists(backup_path):
         return
     log(f"☁️ Baixando último backup do Volume Modal '{MODAL_VOLUME_NAME}'...")
@@ -208,9 +190,6 @@ baixar_backup_modal_se_preciso()
 if IS_DDP:
     dist.barrier()
 
-# ==========================================================
-# 2. TOKENIZADOR QWEN 2.5
-# ==========================================================
 log("\nCarregando Tokenizador...")
 tokenizer = AutoTokenizer.from_pretrained("Qwen/Qwen2.5-1.5B", use_fast=True)
 if tokenizer.pad_token_id is None:
@@ -219,9 +198,6 @@ vocab_size = len(tokenizer)
 eos_token_id = tokenizer.eos_token_id
 log(f"Tokenizador: {tokenizer.name_or_path} | Vocab: {vocab_size} | EOS: {eos_token_id}")
 
-# ==========================================================
-# 3. DATASET EM STREAMING (SHARDING SEM DUPLICAÇÃO EM 2x T4)
-# ==========================================================
 if USE_FINEWEB_EDU:
     DATASET_REPO = "HuggingFaceFW/fineweb-edu"
     DATASET_CONFIG = "sample-100BT"
@@ -283,7 +259,6 @@ class StatefulBatchLoader:
                 doc_idx = self.docs_seen
                 self.docs_seen += 1
 
-                # Em 2x T4: GPU 0 pega docs pares, GPU 1 pega docs ímpares (zero duplicação!)
                 if self.world_size > 1 and (doc_idx % self.world_size) != self.rank:
                     continue
 
@@ -403,7 +378,6 @@ train_loader = StatefulBatchLoader(
     allow_set_epoch=True, rank=RANK, world_size=WORLD_SIZE,
 )
 
-# Apenas rank 0 carrega os 40x2 = 80 batches de validação (mesma escala exata do Colab!)
 val_batches_fixos = []
 if IS_MAIN:
     val_loader = StatefulBatchLoader(
@@ -415,9 +389,6 @@ if IS_MAIN:
     val_batches_fixos = [next(val_loader) for _ in range(NUM_VAL_BATCHES)]
     log("✅ Validação pronta (zero leakage, 100% comparável ao Colab!).")
 
-# ==========================================================
-# 4. ARQUITETURA W.A.R. (100% COMPATÍVEL + FP16-SAFE + CHECKPOINTING)
-# ==========================================================
 d_model = 1536
 context_length = CONTEXT_LENGTH
 n_heads = 12
@@ -467,8 +438,6 @@ class RMSNorm(nn.Module):
         self.weight = nn.Parameter(torch.ones(d_model))
 
     def forward(self, x):
-        # CRÍTICO EM FP16 (T4): x^2 em float16 dá overflow (>65504) se |x| > 256!
-        # Calcular a variância em float32 evita NaN e mantém os pesos 100% compatíveis.
         x_f32 = x.float()
         norm_x = x_f32 * torch.rsqrt(x_f32.pow(2).mean(-1, keepdim=True) + self.eps)
         return (norm_x * self.weight.float()).to(x.dtype)
@@ -492,7 +461,6 @@ class MultiHeadAttention(nn.Module):
         K = self.k_proj(x).reshape(B, T, self.n_heads, self.d_head).transpose(1, 2)
         V = self.v_proj(x).reshape(B, T, self.n_heads, self.d_head).transpose(1, 2)
         Q, K = self.rope(Q, K)
-        # Na T4 (sm_75), SDPA usa automaticamente Memory-Efficient Attention em FP16!
         out = torch.nn.functional.scaled_dot_product_attention(Q, K, V, is_causal=is_causal)
         out = out.transpose(1, 2).contiguous().reshape(B, T, C)
         return self.out_proj(out)
@@ -541,7 +509,6 @@ class GPT(nn.Module):
         if targets is None:
             return self.lm_head(x[:, [-1], :])
 
-        # Chunked Cross-Entropy exato: calcula logits em fatias de 512 tokens (~0.35 GB VRAM!)
         flat_h = x.reshape(-1, x.size(-1))
         flat_t = targets.reshape(-1)
         n_tokens = flat_t.numel()
@@ -578,9 +545,6 @@ raw_gpt = GPT(d_model, n_heads, n_blocks, vocab_size, context_length, use_ckpt=T
 n_params = sum(p.numel() for p in raw_gpt.parameters())
 log(f"Parâmetros únicos: {n_params / 1e6:.2f}M")
 
-# ==========================================================
-# 5. OTIMIZADOR (AdamW8bit NA T4) + RESTAURAÇÃO + WSD
-# ==========================================================
 decay_params = [p for p in raw_gpt.parameters() if p.requires_grad and p.ndim >= 2]
 nodecay_params = [p for p in raw_gpt.parameters() if p.requires_grad and p.ndim < 2]
 param_groups = [
@@ -658,7 +622,6 @@ if os.path.exists(backup_path):
 else:
     log("⚠️ Nenhum backup encontrado! Iniciando do zero (step 0).")
 
-# Aplica hiperparâmetros atuais no otimizador
 optimizer.param_groups[0]["weight_decay"] = 0.1
 optimizer.param_groups[1]["weight_decay"] = 0.0
 for g in optimizer.param_groups:
@@ -671,14 +634,11 @@ def wsd_lr_lambda(step):
     s = max(0, int(step))
     min_ratio = LR_MIN / LR_PEAK
 
-    # Warmup inicial se começando do zero
     if start_step == 0 and s < 2000:
         return max(0.05, float(s) / 2000.0)
 
-    # Micro-warmup suave (100 steps) apenas quando os momentos do otimizador foram resetados
     if opt_warmup_start_step is not None and s < opt_warmup_start_step + OPT_RESET_WARMUP:
         frac = float(max(0, s - opt_warmup_start_step)) / float(max(1, OPT_RESET_WARMUP))
-        # Alvo do ponto atual do WSD (respeita decay se já estivermos na fase de decay!)
         if s < DECAY_START_STEP:
             target_ratio = 1.0
         else:
@@ -686,11 +646,9 @@ def wsd_lr_lambda(step):
             target_ratio = min_ratio + (1.0 - min_ratio) * 0.5 * (1.0 + math.cos(math.pi * p))
         return max(min_ratio, target_ratio * (0.1 + 0.9 * frac))
 
-    # Fase estável (Stable)
     if s < DECAY_START_STEP:
         return 1.0
 
-    # Fase de decay final (Cosine)
     progress = min(1.0, float(s - DECAY_START_STEP) / float(max(1, TOTAL_STEPS - DECAY_START_STEP)))
     return min_ratio + (1.0 - min_ratio) * 0.5 * (1.0 + math.cos(math.pi * progress))
 
@@ -701,7 +659,6 @@ scheduler = LambdaLR(
     last_epoch=(start_step - 1) if start_step > 0 else -1,
 )
 
-# Envolve com DDP se estivermos em 2x T4 (bucket_cap_mb=25 economiza VRAM na T4!)
 model = DDP(raw_gpt, device_ids=[LOCAL_RANK], bucket_cap_mb=25) if IS_DDP else raw_gpt
 
 
@@ -731,7 +688,6 @@ def salvar_checkpoint_completo(passo, val_perda=None):
     }
     tokens_vistos = passo * TOKENS_PER_STEP
 
-    # 1. Backup completo (~5.2 GB com AdamW8bit) para retomada exata
     payload = {
         "step": passo,
         "tokens_seen": tokens_vistos,
@@ -749,7 +705,6 @@ def salvar_checkpoint_completo(passo, val_perda=None):
     torch.save(payload, tmp_full)
     os.replace(tmp_full, backup_path)
 
-    # 2. Cópia leve só de pesos em BF16 (~1.6 GB) para o PC / motor C!
     payload_infer = {
         "step": passo,
         "tokens_seen": tokens_vistos,
@@ -769,9 +724,6 @@ def salvar_checkpoint_completo(passo, val_perda=None):
     )
 
 
-# ==========================================================
-# 6. LOOP DE TREINAMENTO (DDP no_sync + AUTO-PARADA 11.2h)
-# ==========================================================
 train_steps, losses = [], []
 val_steps, val_losses = [], []
 ultimo_val_loss = None
@@ -811,7 +763,6 @@ try:
             inputs = batch[:, :-1]
             targets = batch[:, 1:]
 
-            # Em DDP, só sincroniza gradientes pelo PCIe no ÚLTIMO micro-batch!
             sync_ctx = (
                 model.no_sync()
                 if (IS_DDP and micro < GRAD_ACCUM_STEPS - 1)
@@ -881,7 +832,6 @@ try:
             if IS_DDP:
                 dist.barrier()
 
-        # Para limpamente antes do limite de 12h do Kaggle ou se recebeu SIGTERM (todos os ranks decidem juntos!)
         elapsed_h = (time.time() - t_session_start) / 3600.0
         local_stop = 1 if (stop_requested or (IS_MAIN and elapsed_h >= MAX_SESSION_HOURS)) else 0
         stop_flag = torch.tensor(local_stop, device=device)
@@ -897,9 +847,6 @@ except KeyboardInterrupt:
 finally:
     prefetcher.stop()
 
-# ==========================================================
-# 7. SALVAMENTO FINAL E GRÁFICO
-# ==========================================================
 if IS_MAIN:
     log("\nFinalizando backups e salvando gráfico...")
     if step != ultimo_step_salvo and step > start_step:
