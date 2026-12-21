@@ -1,0 +1,166 @@
+{
+  "checkpoint": "WAR_receptor_novo_backup.pt",
+  "mode": "fp32",
+  "samples_per_benchmark": 200,
+  "seed": 42,
+  "meta": {
+    "step": 30600,
+    "val_loss": 3.2643341541290285,
+    "docs_seen": 1613977
+  },
+  "benchmarks": {
+    "wikitext2": {
+      "tokens_evaluated": 25599,
+      "nll": 3.2304,
+      "ppl": 25.29,
+      "score_0_10": 5.53,
+      "seconds": 229.1
+    },
+    "lambada": {
+      "n": 200,
+      "acc": 0.37,
+      "se": 0.0341,
+      "word_ppl": 17.79,
+      "chance": 0.0,
+      "score_0_10": 3.7,
+      "seconds": 118.0
+    },
+    "hellaswag": {
+      "n": 200,
+      "acc": 0.26,
+      "acc_norm": 0.345,
+      "se": 0.0336,
+      "chance": 0.25,
+      "score_0_10": 1.27,
+      "seconds": 395.3
+    },
+    "piqa": {
+      "n": 200,
+      "acc": 0.67,
+      "acc_norm": 0.635,
+      "se": 0.034,
+      "chance": 0.5,
+      "score_0_10": 2.7,
+      "seconds": 197.2
+    },
+    "arc_easy": {
+      "n": 200,
+      "acc": 0.54,
+      "acc_norm": 0.43,
+      "se": 0.035,
+      "chance": 0.25,
+      "score_0_10": 2.4,
+      "seconds": 207.2
+    },
+    "winogrande": {
+      "n": 200,
+      "acc": 0.5,
+      "se": 0.0354,
+      "chance": 0.5,
+      "score_0_10": 0.0,
+      "seconds": 164.5
+    },
+    "boolq": {
+      "n": 200,
+      "acc": 0.495,
+      "se": 0.0354,
+      "chance": 0.5,
+      "score_0_10": 0.0,
+      "seconds": 93.2
+    },
+    "mmlu": {
+      "n": 200,
+      "acc": 0.245,
+      "acc_norm": 0.315,
+      "se": 0.0328,
+      "chance": 0.25,
+      "score_0_10": 0.87,
+      "seconds": 277.2
+    },
+    "in_context": {
+      "n": 24,
+      "acc": 0.8333,
+      "literal_acc": 1.0,
+      "semantic_acc": 0.6667,
+      "by_bucket": {
+        "literal_curta": "6/6",
+        "literal_longa": "6/6",
+        "semantica_curta": "5/6",
+        "semantica_longa": "3/6"
+      },
+      "mean_prob_literal": 0.4173,
+      "mean_prob_semantic": 0.0221,
+      "chance": 0.25,
+      "score_0_10": 6.59,
+      "seconds": 12.9
+    },
+    "factual_probe": {
+      "n": 20,
+      "acc": 0.85,
+      "open_top1": 8,
+      "mean_target_prob": 0.2589,
+      "chance": 0.25,
+      "score_0_10": 8.0,
+      "seconds": 9.4
+    },
+    "generation_health": {
+      "n": 6,
+      "greedy": {
+        "distinct_2": 0.3882,
+        "distinct_3": 0.4343,
+        "rep_4gram": 0.5344,
+        "score_0_10": 2.28
+      },
+      "sampled": {
+        "distinct_2": 0.9733,
+        "distinct_3": 0.9969,
+        "rep_4gram": 0.0,
+        "score_0_10": 10.0
+      },
+      "distinct_2": 0.9733,
+      "distinct_3": 0.9969,
+      "rep_4gram": 0.0,
+      "score_0_10": 6.14,
+      "samples": [
+        {
+          "prompt": "Artificial intelligence is a branch of computer science that",
+          "greedy": "focuses on the development of intelligent machines that can learn from data and make decisions based on that data. It is a branch of computer science that focuses on the development of intelligent machines that can learn from data and make decisions based on that data.\nThe main goal of artificial intelligence is to improve the quality of life by making machines that can learn from data and",
+          "sampled": "involves the use of computer programs to create intelligent machines that can perform tasks that humans cannot. It is a branch of artificial intelligence that focuses on creating machines capable of performing complex and challenging tasks.\n- 3D printing\n- Computer vision\n- Computer graphics\n- Computer programming\nThe Benefits of Artificial Intelligence\nArtificial intelligence has many benefits, including"
+        },
+        {
+          "prompt": "In the year 2099, scientists discovered a liquid ocean beneath the ice of Europa, and",
+          "greedy": "the liquid ocean was the result of a collision between two ice sheets. The liquid ocean was a liquid ocean, and the liquid ocean was a liquid ocean. The liquid ocean was a liquid ocean, and the liquid ocean was a liquid ocean. The liquid ocean was a liquid ocean, and the liquid ocean was a liquid ocean. The liquid ocean was a",
+          "sampled": "it was a liquid that was capable of carrying water. This discovery led to the development of the first artificial ocean, named “The Sea,” which is still in use today.\nIn 2016, scientists from the University of California found a liquid sea beneath the ice of Europa and its presence made the world’s largest underwater volcano erupt. The"
+        },
+        {
+          "prompt": "Gravity is one of the four fundamental forces of nature. It",
+          "greedy": "is the force that drives the universe. It is the force that drives the universe. It is the force that drives the universe. It is the force that drives the universe. It is the force that drives the universe. It is the force that drives the universe. It is the force that drives the universe. It is the force that drives the universe",
+          "sampled": "is the result of a process called “interference” or “interference”.\nThe interferences are created by the action of the elements. When you see a person who has no connection to God, you can be sure that he does not have a relationship with God. This could mean that he is not in tune with God’s will and his"
+        },
+        {
+          "prompt": "A neural network learns patterns from training data by",
+          "greedy": "using a neural network. This process is called neural network training. Neural network training is a type of neural network training that uses neural networks to learn from data. Neural network training is a type of neural network training that uses neural networks to learn from data. Neural network training is a type of neural network training that uses neural networks to learn from data.",
+          "sampled": "comparing the patterns with data from the previous training and identifying new patterns.\n- Neural Networks: These are a subset of neural networks that use algorithms to learn from data. They are used in various fields, including healthcare, finance, and education.\n- Natural Language Processing (NLP): NLP is a branch of AI that uses machine learning techniques to understand"
+        },
+        {
+          "prompt": "Once upon a time in a small coastal town, a young inventor built",
+          "greedy": "a small house and a small boat. He built a small boat and a small boat, and he built a small house and a small boat. He built a small house and a small boat, and he built a small boat and a small boat. He built a small house and a small boat, and he built a small boat and a small boat",
+          "sampled": "a bridge that would serve as a bridge to the ocean. He built it with the help of his friends, who were also inventors.\nThe bridge was a success, and by 1908, it had become an important part of the town’s history. It served as a gateway for ships passing through the area, allowing them to cross"
+        },
+        {
+          "prompt": "Climate change affects global oceans primarily through",
+          "greedy": "the use of fossil fuels, such as oil and gas. This is because fossil fuels are not only harmful to the environment, but also to the health of the oceans and the marine life that depend on them.\nThe use of fossil fuels in the oceans is a major contributor to the global warming problem. This is because fossil fuels are not only harmful to",
+          "sampled": "the effects of global warming, and impacts all areas of life on Earth. This is especially true for the oceanic regions that are most affected by climate change.\nThe oceans can be a source of both pollution and greenhouse gases. They also serve as a place to store carbon. In addition, they hold immense amounts of energy in their chemical stores. The"
+        }
+      ],
+      "seconds": 93.5
+    }
+  },
+  "summary_scores": {
+    "language_modeling_0_10": 4.62,
+    "literature_benchmarks_0_10": 1.21,
+    "diagnostic_probes_0_10": 6.99,
+    "overall_0_10": 3.39
+  },
+  "total_seconds": 1806.3
+}

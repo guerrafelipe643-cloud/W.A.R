@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Model weights, checkpoints & datasets (never push large binaries to git)
+*.pt
+*.pth
+*.bin
+*.safetensors
+*.gguf
+*.npy
+*.npz
+checkpoints/
+weights/
+
+# Secrets & environment
+.env
+*.toml
+*.key
+
+# IDE & OS
+.vscode/
+.ipynb_checkpoints/
+.DS_Store

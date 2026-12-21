@@ -1,0 +1,165 @@
+{
+  "checkpoint": "war_q8_34800_pt_sft.bin",
+  "mode": "c_q8_0",
+  "samples_per_benchmark": 200,
+  "seed": 42,
+  "meta": {
+    "step": 34800,
+    "val_loss": 2.3924508094787598
+  },
+  "benchmarks": {
+    "wikitext2": {
+      "tokens_evaluated": 25599,
+      "nll": 3.2649,
+      "ppl": 26.18,
+      "score_0_10": 5.42,
+      "seconds": 278.1
+    },
+    "lambada": {
+      "n": 200,
+      "acc": 0.37,
+      "se": 0.0341,
+      "word_ppl": 21.82,
+      "chance": 0.0,
+      "score_0_10": 3.7,
+      "seconds": 58.3
+    },
+    "hellaswag": {
+      "n": 200,
+      "acc": 0.245,
+      "acc_norm": 0.37,
+      "se": 0.0341,
+      "chance": 0.25,
+      "score_0_10": 1.6,
+      "seconds": 165.6
+    },
+    "piqa": {
+      "n": 200,
+      "acc": 0.675,
+      "acc_norm": 0.65,
+      "se": 0.0337,
+      "chance": 0.5,
+      "score_0_10": 3.0,
+      "seconds": 62.7
+    },
+    "arc_easy": {
+      "n": 200,
+      "acc": 0.515,
+      "acc_norm": 0.46,
+      "se": 0.0352,
+      "chance": 0.25,
+      "score_0_10": 2.8,
+      "seconds": 49.0
+    },
+    "winogrande": {
+      "n": 200,
+      "acc": 0.47,
+      "se": 0.0353,
+      "chance": 0.5,
+      "score_0_10": 0.0,
+      "seconds": 37.1
+    },
+    "boolq": {
+      "n": 200,
+      "acc": 0.515,
+      "se": 0.0353,
+      "chance": 0.5,
+      "score_0_10": 0.3,
+      "seconds": 100.7
+    },
+    "mmlu": {
+      "n": 200,
+      "acc": 0.235,
+      "acc_norm": 0.285,
+      "se": 0.0319,
+      "chance": 0.25,
+      "score_0_10": 0.47,
+      "seconds": 97.4
+    },
+    "in_context": {
+      "n": 24,
+      "acc": 0.9167,
+      "literal_acc": 1.0,
+      "semantic_acc": 0.8333,
+      "by_bucket": {
+        "literal_curta": "6/6",
+        "literal_longa": "6/6",
+        "semantica_curta": "5/6",
+        "semantica_longa": "5/6"
+      },
+      "mean_prob_literal": 0.4304,
+      "mean_prob_semantic": 0.0701,
+      "chance": 0.25,
+      "score_0_10": 7.53,
+      "seconds": 3.9
+    },
+    "factual_probe": {
+      "n": 20,
+      "acc": 0.85,
+      "open_top1": 13,
+      "mean_target_prob": 0.4342,
+      "chance": 0.25,
+      "score_0_10": 8.0,
+      "seconds": 1.3
+    },
+    "generation_health": {
+      "n": 6,
+      "greedy": {
+        "distinct_2": 0.6349,
+        "distinct_3": 0.683,
+        "rep_4gram": 0.288,
+        "score_0_10": 5.13
+      },
+      "sampled": {
+        "distinct_2": 0.9076,
+        "distinct_3": 0.9487,
+        "rep_4gram": 0.0351,
+        "score_0_10": 9.56
+      },
+      "distinct_2": 0.9076,
+      "distinct_3": 0.9487,
+      "rep_4gram": 0.0351,
+      "score_0_10": 7.35,
+      "samples": [
+        {
+          "prompt": "Artificial intelligence is a branch of computer science that",
+          "greedy": "is concerned with the development of artificial intelligence (AI) and machine learning (ML). AI is a branch of computer science that is concerned with the development of artificial intelligence (AI) and machine learning (ML). AI is a branch of computer science that is concerned with the development of artificial intelligence (AI) and machine learning (ML). AI is a",
+          "sampled": "focuses on the development of artificial intelligence. Artificial Intelligence (AI) is a branch of computer science that aims to create machines that can think, reason, and interact with humans in ways that are not possible through human cognitive abilities alone. AI is currently used in various fields such as medicine, finance, and entertainment.\nThe term \"Artificial Intelligence\" was"
+        },
+        {
+          "prompt": "In the year 2099, scientists discovered a liquid ocean beneath the ice of Europa, and",
+          "greedy": "the discovery of a liquid ocean beneath the ice of Europa was the first of its kind.Astronomers have long been fascinated by the mysterious, yet fascinating, world of the universe. The universe is a vast, vast, and mysterious place, and scientists have been studying it for centuries. One of the most intriguing aspects of the universe is",
+          "sampled": "a giant crater of Saturn's moon Europa. The discovery was made by the German researchers, who were using advanced imaging techniques to detect the presence of liquid water in this region.\nIn 2014, scientists discovered a new type of liquid ocean under the ice of Europa, and a massive crater of Saturn's moon Europa. The discovery was made"
+        },
+        {
+          "prompt": "Gravity is one of the four fundamental forces of nature. It",
+          "greedy": "is the force that drives the universe, the universe, and everything in it. The universe is made up of matter, energy, and space. The universe is made up of matter, energy, and space. The universe is made up of matter, energy, and space. The universe is made up of matter, energy, and space. The universe",
+          "sampled": "is responsible for the stability of the Earth's structure and its ability to sustain life. The four fundamental forces that make up nature are: water, fire, air, and space.\nThe four basic forces that make up nature are:\n1. Water: It is the primary energy source for living things. It is responsible for the regulation of temperature, pressure"
+        },
+        {
+          "prompt": "A neural network learns patterns from training data by",
+          "greedy": "learning from the patterns of the data. The neural network is then able to learn from the patterns of the data and apply them to new data. This process is called neural learning.\nThe neural network is a type of neural network that is used to process and analyze data. It is a type of neural network that is used to process and analyze data.",
+          "sampled": "learning the patterns of its input data. The neural network is trained on a set of data points, and it uses the information in these points to learn new patterns.\nThe neural network learns from the training data by observing the patterns that emerge from the training data. It then iterates over the predictions of the pattern, using the information in those points as"
+        },
+        {
+          "prompt": "Once upon a time in a small coastal town, a young inventor built",
+          "greedy": "a small, wooden house that was a perfect fit for his family. The house was a simple, yet functional, structure, and the young inventor was able to use the house to his advantage. The house was a success, and the young inventor was able to use the house to his advantage in the future.A new study suggests that the use",
+          "sampled": "a small, wooden boat with a wooden hull and a propeller. The vessel was named \"The Story of the Boat\" because it had been built by one man over 50 years ago.A few years later, the first people to experience a new technology were the German inventor and inventor, Hans Christian Schilz. Schilz"
+        },
+        {
+          "prompt": "Climate change affects global oceans primarily through",
+          "greedy": "the release of greenhouse gases, which are released into the atmosphere as heat. The release of greenhouse gases into the atmosphere is a major contributor to global warming, as it can lead to the formation of ice sheets and the release of greenhouse gases into the atmosphere.Astronomers have long been fascinated by the intricate dance of the universe, and the",
+          "sampled": "changes in their composition and structure, as well as by the presence of new species. For example, due to increased greenhouse gases from agriculture and industrial processes, oceanic ecosystems are becoming increasingly fragile due to climate change.\nClimate change also affects the distribution of marine life in different regions, which can lead to declines in fish populations and other types of wildlife."
+        }
+      ],
+      "seconds": 20.8
+    }
+  },
+  "summary_scores": {
+    "language_modeling_0_10": 4.56,
+    "literature_benchmarks_0_10": 1.36,
+    "diagnostic_probes_0_10": 7.66,
+    "overall_0_10": 3.58
+  },
+  "total_seconds": 875.5
+}
