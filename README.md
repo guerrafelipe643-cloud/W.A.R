@@ -35,3 +35,9 @@ Right now I'm having trouble finishing the training because of scale and money.
 ---------------------------------------------------------------------------------
 how to use it:
 (now use it only on linux):
+  git clone https://github.com/guerrafelipe643-cloud/W.A.R.git
+    cd W.A.R
+    python3 -m venv .venv
+    source .venv/bin/activate
+    pip install torch transformers
+    python3 forward/W.A.R-tests.py --ckpt models/WAR_receptor.pt
