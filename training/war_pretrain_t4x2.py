@@ -19,6 +19,7 @@ import torch.nn as nn
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.optim.lr_scheduler import LambdaLR
 from torch.utils.checkpoint import checkpoint
+import torch.nn.functional as F
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -65,11 +66,16 @@ assert TARGET_TOKENS_PER_STEP % (WORLD_SIZE * MICRO_BATCH_SIZE * CONTEXT_LENGTH)
 GRAD_ACCUM_STEPS = TARGET_TOKENS_PER_STEP // (WORLD_SIZE * MICRO_BATCH_SIZE * CONTEXT_LENGTH)
 TOKENS_PER_STEP = TARGET_TOKENS_PER_STEP
 
-VAL_BATCH_SIZE = 1
-NUM_VAL_BATCHES = 80
+VAL_BATCH_SIZE = int(os.environ.get("WAR_VAL_BATCH", "4"))
+NUM_VAL_SEQS = 80
+assert NUM_VAL_SEQS % VAL_BATCH_SIZE == 0
+NUM_VAL_BATCHES = NUM_VAL_SEQS // VAL_BATCH_SIZE
 VAL_SKIP_DOCS = 1000
 
-CE_CHUNK_SIZE = 256
+CE_CHUNK_SIZE = int(os.environ.get("WAR_CE_CHUNK", "512"))
+_default_ckpt = "12" if MICRO_BATCH_SIZE == 1 else "16"
+CKPT_BLOCKS = int(os.environ.get("WAR_CKPT_BLOCKS", _default_ckpt))
+USE_COMPILE = os.environ.get("WAR_COMPILE", "1") == "1"
 
 TOTAL_STEPS = int(os.environ.get("WAR_TOTAL_STEPS", "43000"))
 DECAY_START_STEP = int(os.environ.get("WAR_DECAY_START", "40500"))
@@ -116,7 +122,7 @@ def log(msg):
 def baixar_backup_modal_se_preciso():
     if not IS_MAIN or not ENABLE_MODAL_SYNC or os.path.exists(backup_path):
         return
-    log(f"☁️ Baixando último backup do Volume Modal '{MODAL_VOLUME_NAME}'...")
+    log(f"Baixando último backup do Volume Modal '{MODAL_VOLUME_NAME}'...")
     t0 = time.time()
     res = subprocess.run(
         [sys.executable, "-m", "modal", "volume", "get", "--force", MODAL_VOLUME_NAME, "WAR_receptor_novo_backup.pt", backup_path],
@@ -125,9 +131,9 @@ def baixar_backup_modal_se_preciso():
     )
     if res.returncode == 0 and os.path.exists(backup_path):
         gb = os.path.getsize(backup_path) / (1024 ** 3)
-        log(f"✅ Backup baixado da Modal ({gb:.2f} GB) em {time.time() - t0:.1f}s!")
+        log(f"Backup baixado da Modal ({gb:.2f} GB) em {time.time() - t0:.1f}s!")
     else:
-        log(f"⚠️ Não encontrei WAR_receptor_novo_backup.pt na Modal ({res.stderr.strip()}).")
+        log(f"Não encontrei WAR_receptor_novo_backup.pt na Modal ({res.stderr.strip()}).")
         log("   Tentando baixar WAR_receptor_infer_bf16.pt (pesos leves)...")
         res2 = subprocess.run(
             [sys.executable, "-m", "modal", "volume", "get", "--force", MODAL_VOLUME_NAME, "WAR_receptor_infer_bf16.pt", backup_path],
@@ -136,9 +142,9 @@ def baixar_backup_modal_se_preciso():
         )
         if res2.returncode == 0 and os.path.exists(backup_path):
             gb = os.path.getsize(backup_path) / (1024 ** 3)
-            log(f"✅ Pesos BF16 baixados da Modal ({gb:.2f} GB)!")
+            log(f"Pesos BF16 baixados da Modal ({gb:.2f} GB)!")
         else:
-            log("⚠️ Nenhum checkpoint encontrado na Modal. Verifique MODAL_TOKEN_ID/MODAL_TOKEN_SECRET!")
+            log("Nenhum checkpoint encontrado na Modal. Verifique MODAL_TOKEN_ID/MODAL_TOKEN_SECRET!")
 
 
 def subir_para_modal_async(arquivos_pares, esperar_anterior=True):
@@ -146,7 +152,7 @@ def subir_para_modal_async(arquivos_pares, esperar_anterior=True):
     if not IS_MAIN or not ENABLE_MODAL_SYNC:
         return
     if esperar_anterior and upload_thread is not None and upload_thread.is_alive():
-        log("⏳ Aguardando upload anterior para a Modal finalizar...")
+        log("Aguardando upload anterior para a Modal finalizar...")
         upload_thread.join()
 
     def _worker():
@@ -159,20 +165,21 @@ def subir_para_modal_async(arquivos_pares, esperar_anterior=True):
             )
             if res.returncode == 0:
                 size_gb = os.path.getsize(caminho_local) / (1024 ** 3)
-                log(f"☁️ Modal sync OK: {nome_no_volume} ({size_gb:.2f} GB) em {time.time() - t0:.1f}s!")
+                log(f"Modal sync OK: {nome_no_volume} ({size_gb:.2f} GB) em {time.time() - t0:.1f}s!")
             else:
-                log(f"⚠️ Erro ao enviar {nome_no_volume} para a Modal:\n{res.stderr.strip()}")
+                log(f"Erro ao enviar {nome_no_volume} para a Modal:\n{res.stderr.strip()}")
 
     upload_thread = threading.Thread(target=_worker, daemon=False)
     upload_thread.start()
 
 
 log("=" * 68)
-log(f"🚀 W.A.R. 800M — Kaggle T4 Edition | GPUs: {WORLD_SIZE}x {gpu_name} ({gpu_vram_gb:.1f} GB)")
+log(f"W.A.R. 800M — Kaggle T4 Edition | GPUs: {WORLD_SIZE}x {gpu_name} ({gpu_vram_gb:.1f} GB)")
 log(
     f"   AMP: {'BF16' if use_bf16 else ('FP16+GradScaler' if use_fp16 else 'FP32')} | "
     f"Otimizador: {'AdamW8bit (bitsandbytes)' if use_adamw8bit else 'AdamW FP32'} | "
-    f"GradCheckpointing: ON | Chunked CE: {CE_CHUNK_SIZE}"
+    f"Ckpt blocos: {CKPT_BLOCKS}/20 | Compile: {'ON' if USE_COMPILE else 'OFF'} | "
+    f"Fast Chunked CE: {CE_CHUNK_SIZE}"
 )
 log(
     f"   Batch global: {WORLD_SIZE} GPUs x {MICRO_BATCH_SIZE} micro x {GRAD_ACCUM_STEPS} accum "
@@ -182,8 +189,26 @@ free_gb = shutil.disk_usage(SAVE_DIR).free / (1024 ** 3)
 log(f"   Save dir: {SAVE_DIR} ({free_gb:.1f} GB livres)")
 log("=" * 68)
 
+if device.type == "cuda":
+    n_visible = torch.cuda.device_count()
+    if n_visible > WORLD_SIZE:
+        log(
+            f"AVISO: {n_visible} GPUs CUDA detectadas, mas WORLD_SIZE={WORLD_SIZE}! "
+            f"Use 'torchrun --standalone --nproc_per_node={n_visible} war_pretrain_t4x2.py' para usar todas!"
+        )
+    if IS_MAIN:
+        try:
+            from torch.nn.attention import SDPBackend, sdpa_kernel
+            _q = torch.empty((1, 12, 64, 128), device=device, dtype=amp_dtype)
+            with torch.no_grad(), sdpa_kernel(SDPBackend.EFFICIENT_ATTENTION):
+                F.scaled_dot_product_attention(_q, _q, _q, is_causal=True)
+            del _q
+            log("   SDPA teste real (T4 FP16): EFFICIENT_ATTENTION ativo!")
+        except Exception as e:
+            log(f"   SDPA aviso: EFFICIENT_ATTENTION indisponível ({e}); usando fallback.")
+
 if device.type == "cuda" and gpu_vram_gb < 20.0 and not use_adamw8bit:
-    log("⚠️ AVISO: bitsandbytes não encontrado! Em GPU 15 GB (T4), AdamW FP32 pode dar OOM.")
+    log("AVISO: bitsandbytes não encontrado! Em GPU 15 GB (T4), AdamW FP32 pode dar OOM.")
     log("   Rode antes: !pip install -q bitsandbytes")
 
 baixar_backup_modal_se_preciso()
@@ -291,7 +316,7 @@ class StatefulBatchLoader:
         saved_sig = state.get("signature")
         if saved_sig != self.signature:
             log(
-                f"ℹ️ Dataset/pipeline atualizado ({saved_sig} -> {self.signature}). "
+                f"Dataset/pipeline atualizado ({saved_sig} -> {self.signature}). "
                 f"Iniciando stream limpo (docs_seen acumulado={self.docs_seen:,})."
             )
             self.epoch = 0
@@ -308,19 +333,22 @@ class StatefulBatchLoader:
             try:
                 self.dataset.load_state_dict(ds_state)
             except Exception as e:
-                log(f"⚠️ Não foi possível restaurar cursor do stream ({e}); seguindo do início.")
+                log(f"Não foi possível restaurar cursor do stream ({e}); seguindo do início.")
         self._iterator = None
 
 
 class AsyncBatchPrefetcher:
-    def __init__(self, loader, prefetch=4, pin_mem=False):
+    def __init__(self, loader, prefetch=4, pin_mem=False, track_state=True, snapshot_every=1):
         self.loader = loader
         self.pin_mem = pin_mem
+        self.track_state = track_state
+        self.snapshot_every = max(1, int(snapshot_every))
         self.q = queue.Queue(maxsize=prefetch)
         self._stop = threading.Event()
         self._error = None
         self.last_state = None
         self._thread = None
+        self._count = 0
 
     def start(self):
         if self._thread is not None and self._thread.is_alive():
@@ -335,7 +363,11 @@ class AsyncBatchPrefetcher:
                 batch = next(self.loader)
                 if self.pin_mem:
                     batch = batch.pin_memory()
-                snap = self.loader.state_dict()
+                self._count += 1
+                if self.track_state and (self._count % self.snapshot_every == 0):
+                    snap = self.loader.state_dict()
+                else:
+                    snap = None
                 while not self._stop.is_set():
                     try:
                         self.q.put((batch, snap), timeout=0.2)
@@ -355,7 +387,8 @@ class AsyncBatchPrefetcher:
         batch, snap = self.q.get()
         if batch is None and self._error is not None:
             raise self._error
-        self.last_state = snap
+        if snap is not None:
+            self.last_state = snap
         return batch
 
     def state_dict(self):
@@ -378,16 +411,16 @@ train_loader = StatefulBatchLoader(
     allow_set_epoch=True, rank=RANK, world_size=WORLD_SIZE,
 )
 
-val_batches_fixos = []
-if IS_MAIN:
-    val_loader = StatefulBatchLoader(
-        val_dataset, tokenizer, VAL_BATCH_SIZE, PACK_LENGTH,
-        signature=DATASET_SIGNATURE, seed=DATASET_SEED,
-        allow_set_epoch=False, rank=0, world_size=1,
-    )
-    log(f"Carregando {NUM_VAL_BATCHES} batches fixos de validação ({NUM_VAL_BATCHES}x{VAL_BATCH_SIZE} = 80 seqs)...")
-    val_batches_fixos = [next(val_loader) for _ in range(NUM_VAL_BATCHES)]
-    log("✅ Validação pronta (zero leakage, 100% comparável ao Colab!).")
+val_loader = StatefulBatchLoader(
+    val_dataset, tokenizer, VAL_BATCH_SIZE, PACK_LENGTH,
+    signature=DATASET_SIGNATURE, seed=DATASET_SEED,
+    allow_set_epoch=False, rank=0, world_size=1,
+)
+log(f"Carregando {NUM_VAL_BATCHES} batches fixos de validação ({NUM_VAL_BATCHES}x{VAL_BATCH_SIZE} = {NUM_VAL_SEQS} seqs, distribuído em {WORLD_SIZE} GPUs)...")
+_all_val_batches = [next(val_loader) for _ in range(NUM_VAL_BATCHES)]
+val_batches_fixos = _all_val_batches[RANK::WORLD_SIZE] if IS_DDP else _all_val_batches
+del _all_val_batches
+log("Validação pronta (zero leakage, 100% comparável ao Colab!).")
 
 d_model = 1536
 context_length = CONTEXT_LENGTH
@@ -412,8 +445,11 @@ class RoPE(nn.Module):
 
     def forward(self, q, k):
         seq_len = q.shape[2]
-        cos = self.cos[:, :, :seq_len, :].to(q.dtype)
-        sin = self.sin[:, :, :seq_len, :].to(q.dtype)
+        cos = self.cos[:, :, :seq_len, :]
+        sin = self.sin[:, :, :seq_len, :]
+        if cos.dtype != q.dtype:
+            cos = cos.to(q.dtype)
+            sin = sin.to(q.dtype)
         q_out = (q * cos) + (rotate_half(q) * sin)
         k_out = (k * cos) + (rotate_half(k) * sin)
         return q_out, k_out
@@ -428,7 +464,10 @@ class SwiGLUFFN(nn.Module):
         self.w3 = nn.Linear(d_model, hidden_dim, bias=False)
 
     def forward(self, x):
-        return self.w2(self.w1(x) * torch.nn.functional.silu(self.w3(x)))
+        return self.w2(self.w1(x) * F.silu(self.w3(x)))
+
+
+_HAS_FUSED_RMS_NORM = hasattr(F, "rms_norm")
 
 
 class RMSNorm(nn.Module):
@@ -437,10 +476,14 @@ class RMSNorm(nn.Module):
         self.eps = eps
         self.weight = nn.Parameter(torch.ones(d_model))
 
-    def forward(self, x):
-        x_f32 = x.float()
-        norm_x = x_f32 * torch.rsqrt(x_f32.pow(2).mean(-1, keepdim=True) + self.eps)
-        return (norm_x * self.weight.float()).to(x.dtype)
+    def forward(self, x, out_dtype=None):
+        if _HAS_FUSED_RMS_NORM:
+            y = F.rms_norm(x.float(), (self.weight.shape[0],), self.weight.float(), self.eps)
+        else:
+            x_f32 = x.float()
+            norm_x = x_f32 * torch.rsqrt(x_f32.pow(2).mean(-1, keepdim=True) + self.eps)
+            y = norm_x * self.weight.float()
+        return y.to(out_dtype if out_dtype is not None else x.dtype)
 
 
 class MultiHeadAttention(nn.Module):
@@ -461,7 +504,7 @@ class MultiHeadAttention(nn.Module):
         K = self.k_proj(x).reshape(B, T, self.n_heads, self.d_head).transpose(1, 2)
         V = self.v_proj(x).reshape(B, T, self.n_heads, self.d_head).transpose(1, 2)
         Q, K = self.rope(Q, K)
-        out = torch.nn.functional.scaled_dot_product_attention(Q, K, V, is_causal=is_causal)
+        out = F.scaled_dot_product_attention(Q, K, V, is_causal=is_causal)
         out = out.transpose(1, 2).contiguous().reshape(B, T, C)
         return self.out_proj(out)
 
@@ -475,20 +518,80 @@ class TransformerBlock(nn.Module):
         self.ffn = SwiGLUFFN(d_model)
 
     def forward(self, x, is_causal=True):
-        x = x + self.mha(self.ln1(x), is_causal=is_causal)
-        x = x + self.ffn(self.ln2(x))
+        x = x + self.mha(self.ln1(x, out_dtype=amp_dtype), is_causal=is_causal)
+        x = x + self.ffn(self.ln2(x, out_dtype=amp_dtype))
         return x
 
 
-def _ce_chunk_fn(hidden_chunk, target_chunk, weight):
-    logits = torch.nn.functional.linear(hidden_chunk, weight).float()
-    return torch.nn.functional.cross_entropy(logits, target_chunk, reduction="sum")
+class _ChunkedLinearCEFunction(torch.autograd.Function):
+    """Chunked Linear + Cross-Entropy sem recompute e com softmax in-place.
+    - Converte lm_head.weight para FP16/BF16 uma unica vez (antes eram 24x por micro-step!).
+    - Acumula dW in-place via addmm_ em compute_dtype (sem buffer temporario extra; economiza ~1 GiB!).
+    - Escala [probs - one_hot] fica em [-1, +1] antes da divisao por N (zero underflow em FP16).
+    """
+
+    @staticmethod
+    def forward(ctx, flat_h, weight, targets, chunk_size):
+        n_tokens = flat_h.size(0)
+        inv_n = 1.0 / n_tokens
+        compute_dtype = flat_h.dtype
+        w_cast = weight.detach().to(compute_dtype)
+
+        need_h = ctx.needs_input_grad[0]
+        need_w = ctx.needs_input_grad[1]
+        dH = torch.empty_like(flat_h) if need_h else None
+        dW = torch.zeros_like(w_cast) if need_w else None
+        total_loss = flat_h.new_zeros((), dtype=torch.float32)
+
+        for i in range(0, n_tokens, chunk_size):
+            h_c = flat_h[i : i + chunk_size].detach()
+            t_c = targets[i : i + chunk_size]
+            logits = F.linear(h_c, w_cast).float()
+            row_idx = torch.arange(logits.size(0), device=logits.device)
+            max_l = logits.max(dim=-1, keepdim=True).values
+            logits.sub_(max_l)
+            target_l = logits[row_idx, t_c].clone()
+            logits.exp_()
+            sum_exp = logits.sum(dim=-1, keepdim=True)
+            total_loss = total_loss + (sum_exp.squeeze(-1).log() - target_l).sum()
+
+            if need_h or need_w:
+                logits.div_(sum_exp)
+                logits[row_idx, t_c] -= 1.0
+                dlogits = logits.to(compute_dtype)
+                del logits
+                if need_h:
+                    dH[i : i + chunk_size] = torch.matmul(dlogits, w_cast)
+                if need_w:
+                    dW.addmm_(dlogits.t(), h_c)
+                del dlogits
+            else:
+                del logits
+
+        del w_cast
+        ctx.inv_n = inv_n
+        ctx.need_h = need_h
+        ctx.need_w = need_w
+        ctx.weight_dtype = weight.dtype
+        ctx.save_for_backward(dH, dW)
+        return total_loss * inv_n
+
+    @staticmethod
+    def backward(ctx, grad_output):
+        dH, dW = ctx.saved_tensors
+        scale = grad_output.float() * ctx.inv_n
+        grad_h = (dH.float() * scale).to(dH.dtype) if ctx.need_h else None
+        if ctx.need_w:
+            grad_w = dW.float().mul_(scale).to(ctx.weight_dtype)
+        else:
+            grad_w = None
+        return grad_h, grad_w, None, None
 
 
 class GPT(nn.Module):
-    def __init__(self, d_model, n_heads, n_blocks, vocab_size, context_length, use_ckpt=True):
+    def __init__(self, d_model, n_heads, n_blocks, vocab_size, context_length, ckpt_blocks=6):
         super().__init__()
-        self.use_ckpt = use_ckpt
+        self.ckpt_blocks = max(0, min(int(ckpt_blocks), n_blocks))
         self.token_emb = nn.Embedding(vocab_size, d_model)
         self.ln_f = RMSNorm(d_model)
         self.lm_head = nn.Linear(d_model, vocab_size, bias=False)
@@ -498,33 +601,26 @@ class GPT(nn.Module):
         self.init_weights(n_blocks)
         self.lm_head.weight = self.token_emb.weight
 
+    def prepare_rope_dtype(self, dtype):
+        for block in self.blocks:
+            rope = block.mha.rope
+            rope.cos = rope.cos.to(dtype)
+            rope.sin = rope.sin.to(dtype)
+
     def forward(self, tokens, targets=None):
         x = self.token_emb(tokens)
-        for block in self.blocks:
-            if self.use_ckpt and self.training:
+        for i, block in enumerate(self.blocks):
+            if self.training and i < self.ckpt_blocks:
                 x = checkpoint(block, x, use_reentrant=False)
             else:
                 x = block(x)
-        x = self.ln_f(x)
+        x = self.ln_f(x, out_dtype=amp_dtype)
         if targets is None:
             return self.lm_head(x[:, [-1], :])
 
         flat_h = x.reshape(-1, x.size(-1))
         flat_t = targets.reshape(-1)
-        n_tokens = flat_t.numel()
-        w = self.lm_head.weight.to(flat_h.dtype)
-        total_loss = flat_h.new_zeros((), dtype=torch.float32)
-
-        for i in range(0, n_tokens, CE_CHUNK_SIZE):
-            h_c = flat_h[i : i + CE_CHUNK_SIZE]
-            t_c = flat_t[i : i + CE_CHUNK_SIZE]
-            if self.training:
-                c_loss = checkpoint(_ce_chunk_fn, h_c, t_c, w, use_reentrant=False)
-            else:
-                c_loss = _ce_chunk_fn(h_c, t_c, w)
-            total_loss = total_loss + c_loss
-
-        return total_loss / n_tokens
+        return _ChunkedLinearCEFunction.apply(flat_h, self.lm_head.weight, flat_t, CE_CHUNK_SIZE)
 
     def init_weights(self, n_blocks):
         for module in self.modules():
@@ -540,8 +636,9 @@ class GPT(nn.Module):
             torch.nn.init.normal_(block.ffn.w2.weight, mean=0.0, std=residual_std)
 
 
-log("\nInicializando modelo W.A.R. 800M (FP16-safe + Gradient Checkpointing)...")
-raw_gpt = GPT(d_model, n_heads, n_blocks, vocab_size, context_length, use_ckpt=True).to(device)
+log(f"\nInicializando modelo W.A.R. 800M (FP16-safe | Selective Ckpt {CKPT_BLOCKS}/20 | Fused RMSNorm: {_HAS_FUSED_RMS_NORM})...")
+raw_gpt = GPT(d_model, n_heads, n_blocks, vocab_size, context_length, ckpt_blocks=CKPT_BLOCKS).to(device)
+raw_gpt.prepare_rope_dtype(amp_dtype)
 n_params = sum(p.numel() for p in raw_gpt.parameters())
 log(f"Parâmetros únicos: {n_params / 1e6:.2f}M")
 
@@ -588,10 +685,10 @@ if os.path.exists(backup_path):
                 if "scaler_state_dict" in ckpt and use_fp16:
                     scaler.load_state_dict(ckpt["scaler_state_dict"])
             except Exception as e:
-                log(f"⚠️ Não foi possível restaurar estado do otimizador ({e}); iniciando momentos limpos.")
+                log(f"Não foi possível restaurar estado do otimizador ({e}); iniciando momentos limpos.")
         elif "optimizer_state_dict" in ckpt:
             log(
-                f"🔄 Migrando otimizador ({saved_opt_kind} -> {OPTIMIZER_KIND}): "
+                f"Migrando otimizador ({saved_opt_kind} -> {OPTIMIZER_KIND}): "
                 f"pesos 100% preservados + micro-warmup suave de {OPT_RESET_WARMUP} steps nos momentos!"
             )
 
@@ -602,7 +699,7 @@ if os.path.exists(backup_path):
             train_loader.load_state_dict(ckpt["loader_state_dict"])
 
         log(
-            f"✅ Modelo restaurado no step {start_step:,} (~{start_step * TOKENS_PER_STEP / 1e9:.2f}B tokens | "
+            f"Modelo restaurado no step {start_step:,} (~{start_step * TOKENS_PER_STEP / 1e9:.2f}B tokens | "
             f"{'otimizador restaurado' if optimizer_restaurado else f'micro-warmup {OPT_RESET_WARMUP} steps'})."
         )
     else:
@@ -613,14 +710,14 @@ if os.path.exists(backup_path):
         raw_gpt.lm_head.weight = raw_gpt.token_emb.weight
         start_step = FALLBACK_START_STEP
         opt_warmup_start_step = start_step
-        log(f"✅ Pesos restaurados no step {start_step:,}.")
+        log(f"Pesos restaurados no step {start_step:,}.")
 
     del ckpt
     gc.collect()
     if device.type == "cuda":
         torch.cuda.empty_cache()
 else:
-    log("⚠️ Nenhum backup encontrado! Iniciando do zero (step 0).")
+    log("Nenhum backup encontrado! Iniciando do zero (step 0).")
 
 optimizer.param_groups[0]["weight_decay"] = 0.1
 optimizer.param_groups[1]["weight_decay"] = 0.0
@@ -659,21 +756,40 @@ scheduler = LambdaLR(
     last_epoch=(start_step - 1) if start_step > 0 else -1,
 )
 
-model = DDP(raw_gpt, device_ids=[LOCAL_RANK], bucket_cap_mb=25) if IS_DDP else raw_gpt
+if USE_COMPILE and device.type == "cuda":
+    try:
+        torch._dynamo.config.suppress_errors = True
+        for i in range(raw_gpt.ckpt_blocks, len(raw_gpt.blocks)):
+            raw_gpt.blocks[i] = torch.compile(raw_gpt.blocks[i])
+        log(
+            f"torch.compile ativado em {len(raw_gpt.blocks) - raw_gpt.ckpt_blocks}/20 blocos "
+            f"(nota: o 1o step compila os kernels Triton ~30-60s)."
+        )
+    except Exception as e:
+        log(f"torch.compile indisponível ({e}); seguindo em modo eager.")
+
+model = (
+    DDP(raw_gpt, device_ids=[LOCAL_RANK], bucket_cap_mb=25, gradient_as_bucket_view=True)
+    if IS_DDP
+    else raw_gpt
+)
 
 
 @torch.no_grad()
 def evaluate(m, val_batches, dev):
     m.eval()
-    total_loss = 0.0
+    stats = torch.zeros(2, device=dev, dtype=torch.float64)
     for batch in val_batches:
         batch = batch.to(dev, non_blocking=True)
         inputs, targets = batch[:, :-1], batch[:, 1:]
         with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=(dev.type == "cuda")):
             loss = m(inputs, targets=targets)
-        total_loss += loss.item()
+        stats[0] += loss.double()
+        stats[1] += 1.0
+    if IS_DDP:
+        dist.all_reduce(stats, op=dist.ReduceOp.SUM)
     m.train()
-    return total_loss / max(1, len(val_batches))
+    return (stats[0] / max(1.0, stats[1].item())).item()
 
 
 def salvar_checkpoint_completo(passo, val_perda=None):
@@ -737,16 +853,22 @@ stop_requested = False
 def _handle_stop_signal(signum, frame):
     global stop_requested
     stop_requested = True
-    log(f"\n⏸️ Sinal {signum} recebido — finalizando o step atual e salvando backup na Modal...")
+    log(f"\nSinal {signum} recebido — finalizando o step atual e salvando backup na Modal...")
 
 
 signal.signal(signal.SIGTERM, _handle_stop_signal)
 
-prefetcher = AsyncBatchPrefetcher(train_loader, prefetch=4, pin_mem=(device.type == "cuda"))
+prefetcher = AsyncBatchPrefetcher(
+    train_loader,
+    prefetch=4,
+    pin_mem=(device.type == "cuda"),
+    track_state=IS_MAIN,
+    snapshot_every=GRAD_ACCUM_STEPS,
+)
 prefetcher.start()
 
 log(
-    f"\n🚀 Iniciando W.A.R. na T4: step {start_step + 1:,}/{TOTAL_STEPS:,} "
+    f"\nIniciando W.A.R. na T4: step {start_step + 1:,}/{TOTAL_STEPS:,} "
     f"({start_step * TOKENS_PER_STEP / 1e9:.2f}B -> {TOTAL_STEPS * TOKENS_PER_STEP / 1e9:.2f}B tokens | "
     f"LR pico={LR_PEAK:.1e}, decay {DECAY_START_STEP:,}->{TOTAL_STEPS:,} até {LR_MIN:.1e})!"
 )
@@ -782,7 +904,7 @@ try:
         loss_media = accum_loss_t.item()
 
         if not math.isfinite(loss_media):
-            log(f"⚠️ Step {step:,}: loss NaN/Inf detectada — pulando atualização!")
+            log(f"Step {step:,}: loss NaN/Inf detectada — pulando atualização!")
             optimizer.zero_grad(set_to_none=True)
             continue
 
@@ -811,17 +933,18 @@ try:
             losses.append(loss_media)
             flag = "" if step_ok else " [FP16 scale adj]"
             log(
-                f"Step {step:,}/{TOTAL_STEPS:,} ({tokens_b:.2f}B tok) | Loss: {loss_media:.4f} | "
-                f"GradNorm: {grad_norm:.2f} | LR: {lr_atual:.2e} | {tok_s:,.0f} tok/s | "
-                f"VRAM: {vram_gb:.1f}GB{flag}"
+                f"Step {step:,}/{TOTAL_STEPS:,} ({tokens_b:.2f}B) | Loss {loss_media:.4f} | "
+                f"GN {grad_norm:.2f} | LR {lr_atual:.1e} | {tok_s:,.0f} tok/s ({dt:.1f}s) | "
+                f"VRAM {vram_gb:.1f}GB{flag}"
             )
 
         if step % SAVE_EVERY_STEPS == 0:
             if IS_DDP:
                 dist.barrier()
-            if IS_MAIN:
+            if device.type == "cuda":
                 torch.cuda.empty_cache()
-                val_loss = evaluate(raw_gpt, val_batches_fixos, dev=device)
+            val_loss = evaluate(raw_gpt, val_batches_fixos, dev=device)
+            if IS_MAIN:
                 ultimo_val_loss = val_loss
                 val_steps.append(step)
                 val_losses.append(val_loss)
@@ -839,11 +962,11 @@ try:
             dist.all_reduce(stop_flag, op=dist.ReduceOp.MAX)
         if stop_flag.item() >= 1:
             if elapsed_h >= MAX_SESSION_HOURS:
-                log(f"\n⏰ Limite seguro de {MAX_SESSION_HOURS:.1f}h atingido! Encerrando e sincronizando...")
+                log(f"\nLimite seguro de {MAX_SESSION_HOURS:.1f}h atingido! Encerrando e sincronizando...")
             break
 
 except KeyboardInterrupt:
-    log(f"\n⏸️ Interrompido manualmente no step {step:,}. Salvando backup...")
+    log(f"\nInterrompido manualmente no step {step:,}. Salvando backup...")
 finally:
     prefetcher.stop()
 
@@ -869,7 +992,7 @@ if IS_MAIN:
         if upload_thread is not None and upload_thread.is_alive():
             upload_thread.join()
 
-    log("✅ Tudo salvo e sincronizado no Volume war-pesos da Modal!")
+    log("Tudo salvo e sincronizado no Volume war-pesos da Modal!")
 
 if IS_DDP:
     dist.barrier()

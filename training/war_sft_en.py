@@ -158,9 +158,9 @@ else:
 
 LR_PEAK = LR_FULL if ACTIVE_MODE == "full" else LR_LORA
 
-print(f"🚀 W.A.R. SFT Colab | GPU: {gpu_name} ({gpu_vram_gb:.1f} GB)")
+print(f"W.A.R. SFT Colab | GPU: {gpu_name} ({gpu_vram_gb:.1f} GB)")
 print(
-    f"⚙️  Modo: {ACTIVE_MODE.upper()} | Precisão: {str(amp_dtype).split('.')[-1]} | "
+    f"Modo: {ACTIVE_MODE.upper()} | Precisão: {str(amp_dtype).split('.')[-1]} | "
     f"Micro-batch: {MICRO_BATCH} x {GRAD_ACCUM} = {MICRO_BATCH * GRAD_ACCUM} conv/step | "
     f"LR pico: {LR_PEAK:.1e}"
 )
@@ -169,9 +169,9 @@ if not os.path.exists(BASE_CKPT_PATH):
     fallback_backup = f"{SAVE_DIR}/WAR_receptor_novo_backup.pt"
     if os.path.exists(fallback_backup):
         BASE_CKPT_PATH = fallback_backup
-        print(f"📦 Usando checkpoint completo já presente em {BASE_CKPT_PATH}")
+        print(f"Usando checkpoint completo já presente em {BASE_CKPT_PATH}")
     elif ENABLE_MODAL_DOWNLOAD:
-        print(f"☁️ Baixando {MODAL_BASE_FILE} do volume Modal '{MODAL_VOLUME_NAME}'...")
+        print(f"Baixando {MODAL_BASE_FILE} do volume Modal '{MODAL_VOLUME_NAME}'...")
         res = subprocess.run(
             ["modal", "volume", "get", "--force", MODAL_VOLUME_NAME, MODAL_BASE_FILE, BASE_CKPT_PATH],
             capture_output=True,
@@ -182,7 +182,7 @@ if not os.path.exists(BASE_CKPT_PATH):
                 f"Falha ao baixar da Modal:\n{res.stderr}\n"
                 "Dica: rode `!modal token set ...` ou monte o Google Drive e aponte BASE_CKPT_PATH."
             )
-        print(f"✅ Baixado: {BASE_CKPT_PATH} ({os.path.getsize(BASE_CKPT_PATH) / 1e9:.2f} GB)")
+        print(f"Baixado: {BASE_CKPT_PATH} ({os.path.getsize(BASE_CKPT_PATH) / 1e9:.2f} GB)")
     else:
         raise FileNotFoundError(
             f"Checkpoint base não encontrado em {BASE_CKPT_PATH}. "
@@ -197,7 +197,7 @@ IM_END_ID = tokenizer.convert_tokens_to_ids("<|im_end|>")
 
 assert IM_START_ID < VOCAB_SIZE and IM_END_ID < VOCAB_SIZE, "Tokens ChatML fora do vocabulário!"
 print(
-    f"🔤 Vocab: {VOCAB_SIZE} | <|endoftext|>={EOS_ID} | "
+    f"Vocab: {VOCAB_SIZE} | <|endoftext|>={EOS_ID} | "
     f"<|im_start|>={IM_START_ID} | <|im_end|>={IM_END_ID}"
 )
 
@@ -393,7 +393,7 @@ def inicializar_tokens_chatml(model):
         eos_emb = model.token_emb.weight[EOS_ID].float().clone()
         model.token_emb.weight[IM_START_ID].copy_(mean_emb.to(model.token_emb.weight.dtype))
         model.token_emb.weight[IM_END_ID].copy_(eos_emb.to(model.token_emb.weight.dtype))
-    print("✨ Tokens <|im_start|> e <|im_end|> inicializados a partir dos embeddings treinados.")
+    print("Tokens <|im_start|> e <|im_end|> inicializados a partir dos embeddings treinados.")
 
 
 def aplicar_lora(model, r=LORA_R, alpha=LORA_ALPHA, dropout=LORA_DROPOUT, base_dtype=amp_dtype):
@@ -484,7 +484,7 @@ def salvar_checkpoint_sft(model, out_path, meta):
     tmp = out_path + ".tmp"
     torch.save(payload, tmp)
     os.replace(tmp, out_path)
-    print(f"💾 Checkpoint SFT salvo em {out_path} ({os.path.getsize(out_path) / 1e9:.2f} GB)")
+    print(f"Checkpoint SFT salvo em {out_path} ({os.path.getsize(out_path) / 1e9:.2f} GB)")
 
 
 def safe_next(it_box, stream):
@@ -495,13 +495,13 @@ def safe_next(it_box, stream):
             it_box[0] = iter(stream)
             return next(it_box[0])
         except Exception as e:
-            print(f"⚠️ Oscilação no streaming HF (tentativa {tentativa + 1}/5): {e}")
+            print(f"Oscilação no streaming HF (tentativa {tentativa + 1}/5): {e}")
             time.sleep(2.0 * (tentativa + 1))
             it_box[0] = iter(stream)
     return next(it_box[0])
 
 
-print(f"\n📦 Carregando checkpoint base: {BASE_CKPT_PATH}")
+print(f"\nCarregando checkpoint base: {BASE_CKPT_PATH}")
 ckpt = torch.load(BASE_CKPT_PATH, map_location="cpu", weights_only=False)
 base_step = int(ckpt.get("step", 0)) if isinstance(ckpt, dict) else 0
 base_val_loss = ckpt.get("val_loss", None) if isinstance(ckpt, dict) else None
@@ -515,7 +515,7 @@ gpt.lm_head.weight = gpt.token_emb.weight
 del ckpt, sd
 gc.collect()
 
-print(f"✅ Base W.A.R. carregado! Step: {base_step:,} | Val Loss base: {base_val_loss}")
+print(f"Base W.A.R. carregado! Step: {base_step:,} | Val Loss base: {base_val_loss}")
 
 NL_IDS = tokenizer.encode("\n", add_special_tokens=False)
 
@@ -635,7 +635,7 @@ def gerar_resposta(model, prompt_ou_historico, modo="chatml", max_tokens=120, te
 
 
 gpt = gpt.to(device)
-print("\n📸 Registrando respostas do W.A.R. BASE (antes do SFT)...")
+print("\nRegistrando respostas do W.A.R. BASE (antes do SFT)...")
 respostas_antes = {}
 for p in TEST_PROMPTS:
     ans = gerar_resposta(gpt, p, modo="raw", max_tokens=80, temperature=0.4)
@@ -645,7 +645,7 @@ for p in TEST_PROMPTS:
 if base_chat_format != "chatml":
     inicializar_tokens_chatml(gpt)
 else:
-    print("ℹ️ Checkpoint já é ChatML — preservando embeddings de <|im_start|> e <|im_end|>.")
+    print("Checkpoint já é ChatML — preservando embeddings de <|im_start|> e <|im_end|>.")
 gpt.use_grad_ckpt = True
 
 if ACTIVE_MODE == "lora":
@@ -657,11 +657,11 @@ trainable_params = [p for p in gpt.parameters() if p.requires_grad]
 total_params = sum(p.numel() for p in gpt.parameters())
 n_trainable = sum(p.numel() for p in trainable_params)
 print(
-    f"\n🔧 Parâmetros treináveis ({ACTIVE_MODE.upper()}): "
+    f"\nParâmetros treináveis ({ACTIVE_MODE.upper()}): "
     f"{n_trainable / 1e6:.2f}M / {total_params / 1e6:.2f}M ({100.0 * n_trainable / total_params:.2f}%)"
 )
 
-print(f"\n📚 Conectando ao dataset {SFT_DATASET_REPO} (streaming)...")
+print(f"\nConectando ao dataset {SFT_DATASET_REPO} (streaming)...")
 raw_stream = load_dataset(SFT_DATASET_REPO, split="train", streaming=True)
 val_stream = raw_stream.take(VAL_EXAMPLES * 3)
 train_stream = raw_stream.skip(VAL_EXAMPLES * 3).shuffle(seed=SEED, buffer_size=5_000)
@@ -678,7 +678,7 @@ val_batches = [
     montar_batch(val_examples[i : i + MICRO_BATCH])
     for i in range(0, len(val_examples), MICRO_BATCH)
 ]
-print(f"✅ Validação SFT pronta: {len(val_examples)} conversas em {len(val_batches)} batches.")
+print(f"Validação SFT pronta: {len(val_examples)} conversas em {len(val_batches)} batches.")
 
 identity_encoded = [
     codificar_conversa_chatml(m) for m in WAR_IDENTITY_EXAMPLES
@@ -765,7 +765,7 @@ def avaliar_sft(model):
 
 
 val_inicial = avaliar_sft(gpt)
-print(f"\n📊 SFT Val Loss inicial (step 0): {val_inicial:.4f} (PPL: {math.exp(min(val_inicial, 20)):.2f})")
+print(f"\nSFT Val Loss inicial (step 0): {val_inicial:.4f} (PPL: {math.exp(min(val_inicial, 20)):.2f})")
 
 train_steps, train_losses = [], []
 val_steps, val_losses = [0], [val_inicial]
@@ -798,7 +798,7 @@ try:
 
         loss_media = accum_loss / GRAD_ACCUM
         if not math.isfinite(loss_media):
-            print(f"⚠️ Step {step}: loss NaN/Inf — pulando atualização.")
+            print(f"Step {step}: loss NaN/Inf — pulando atualização.")
             optimizer.zero_grad(set_to_none=True)
             continue
 
@@ -850,10 +850,10 @@ try:
             )
 
 except KeyboardInterrupt:
-    print(f"\n⏸️ Interrompido manualmente no SFT step {step}. Seguindo para merge e teste!")
+    print(f"\nInterrompido manualmente no SFT step {step}. Seguindo para merge e teste!")
 
 elapsed_min = (time.perf_counter() - t_inicio) / 60.0
-print(f"\n🏁 SFT concluído em {elapsed_min:.1f} min!")
+print(f"\nSFT concluído em {elapsed_min:.1f} min!")
 
 gpt.eval()
 gpt.use_grad_ckpt = False
@@ -864,7 +864,7 @@ if device.type == "cuda":
     torch.cuda.empty_cache()
 
 if ACTIVE_MODE == "lora":
-    print("🔀 Fundindo adaptadores LoRA + tokens ChatML de volta no modelo W.A.R. padrão...")
+    print("Fundindo adaptadores LoRA + tokens ChatML de volta no modelo W.A.R. padrão...")
     gpt = fundir_lora(gpt).to(device)
 
 salvar_checkpoint_sft(
@@ -888,7 +888,7 @@ if ENABLE_MODAL_UPLOAD:
         capture_output=True,
         text=True,
     )
-    print("☁️ Modal upload OK!" if res.returncode == 0 else f"⚠️ Erro no upload Modal: {res.stderr}")
+    print("Modal upload OK!" if res.returncode == 0 else f"Erro no upload Modal: {res.stderr}")
 
 plt.figure(figsize=(9, 4.5))
 plt.plot(train_steps, train_losses, label="SFT Train Loss", alpha=0.8)
@@ -902,7 +902,7 @@ plt.savefig(PLOT_PATH, dpi=150, bbox_inches="tight")
 plt.show()
 
 print("\n" + "=" * 70)
-print("⚔️  COMPARAÇÃO: W.A.R. BASE vs W.A.R. PÓS-TREINADO (SFT)")
+print("COMPARAÇÃO: W.A.R. BASE vs W.A.R. PÓS-TREINADO (SFT)")
 print("=" * 70)
 for p in TEST_PROMPTS:
     depois = gerar_resposta(gpt, p, modo="chatml", max_tokens=120, temperature=0.25)
@@ -910,7 +910,7 @@ for p in TEST_PROMPTS:
     print(f"  [ANTES - Base]: {respostas_antes[p]}")
     print(f"  [DEPOIS - SFT]: {depois}")
 
-print("\n🧪 Teste Multi-Turno (verifica se mantém identidade no Turno 3):")
+print("\nTeste Multi-Turno (verifica se mantém identidade no Turno 3):")
 teste_mt = [{"role": "system", "content": SYSTEM_PROMPT}]
 for q in ["What is the capital of Japan?", "What is the capital of France?", "Who are you?"]:
     teste_mt.append({"role": "user", "content": q})
@@ -918,7 +918,7 @@ for q in ["What is the capital of Japan?", "What is the capital of France?", "Wh
     teste_mt.append({"role": "assistant", "content": r})
     print(f"  User: {q}\n  W.A.R.: {r}")
 
-print("\n💬 Chat interativo multi-turno com o W.A.R. SFT (comandos: /reset | /quit):")
+print("\nChat interativo multi-turno com o W.A.R. SFT (comandos: /reset | /quit):")
 historico = [{"role": "system", "content": SYSTEM_PROMPT}]
 while True:
     try:
@@ -931,7 +931,7 @@ while True:
         break
     if user_msg.lower() == "/reset":
         historico = [{"role": "system", "content": SYSTEM_PROMPT}]
-        print("🔄 Histórico zerado.")
+        print("Histórico zerado.")
         continue
     historico.append({"role": "user", "content": user_msg})
     resp = gerar_resposta(gpt, historico, modo="chatml", max_tokens=160, temperature=0.25)

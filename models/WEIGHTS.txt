@@ -1,2 +1,9 @@
-Weights (.pt checkpoints, >100MB GitHub limit):
-https://huggingface.co/FelipeWarOFC
+Weights hosted on Hugging Face Hub (>100 MB GitHub file limit):
+https://huggingface.co/FelipeWarOFC/WAR
+
+Direct downloads:
+- Bilingual Q8_0 C-Engine weights (859 MB, recommended, zero PyTorch):
+  https://huggingface.co/FelipeWarOFC/WAR/resolve/main/war_q8_34800_pt_sft.bin
+
+- Bilingual BF16 PyTorch checkpoint (1.5 GB, for forward/W.A.R-tests.py):
+  https://huggingface.co/FelipeWarOFC/WAR/resolve/main/WAR_receptor_pt_sft_bf16.pt

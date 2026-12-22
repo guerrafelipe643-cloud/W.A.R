@@ -70,7 +70,7 @@ def subir_para_modal_async(arquivos_pares, esperar_anterior=True):
     if not ENABLE_MODAL_SYNC:
         return
     if esperar_anterior and upload_thread is not None and upload_thread.is_alive():
-        print("⏳ Aguardando upload anterior para a Modal finalizar...")
+        print("Aguardando upload anterior para a Modal finalizar...")
         upload_thread.join()
 
     def _worker():
@@ -83,20 +83,20 @@ def subir_para_modal_async(arquivos_pares, esperar_anterior=True):
             )
             if res.returncode == 0:
                 size_gb = os.path.getsize(caminho_local) / (1024 ** 3)
-                print(f"☁️ Modal sync OK: {nome_no_volume} ({size_gb:.2f} GB) em {time.time() - t0:.1f}s!")
+                print(f"Modal sync OK: {nome_no_volume} ({size_gb:.2f} GB) em {time.time() - t0:.1f}s!")
             else:
-                print(f"⚠️ Erro ao enviar {nome_no_volume} para a Modal:\n{res.stderr.strip()}")
+                print(f"Erro ao enviar {nome_no_volume} para a Modal:\n{res.stderr.strip()}")
 
     upload_thread = threading.Thread(target=_worker, daemon=False)
     upload_thread.start()
 
 
-print("🚀 Preparando treino W.A.R. 15B (WSD + A100 Turbo) no Colab...")
+print("Preparando treino W.A.R. 15B (WSD + A100 Turbo) no Colab...")
 print(
-    f"⚡ Liger Fused CE: {'ATIVO' if HAS_LIGER else 'inativo (rode !pip install -q liger-kernel)'} | "
+    f"Liger Fused CE: {'ATIVO' if HAS_LIGER else 'inativo (rode !pip install -q liger-kernel)'} | "
     f"Micro-batch: {BATCH_SIZE} x {GRAD_ACCUM_STEPS} = {TOKENS_PER_STEP:,} tok/step"
 )
-print("👀 Arquivos em", SAVE_DIR, ":", os.listdir(SAVE_DIR))
+print("Arquivos em", SAVE_DIR, ":", os.listdir(SAVE_DIR))
 
 torch.backends.cuda.matmul.allow_tf32 = True
 torch.backends.cudnn.allow_tf32 = True
@@ -193,7 +193,7 @@ class StatefulBatchLoader:
         saved_sig = state.get("signature")
         if saved_sig != self.signature:
             print(
-                f"ℹ️ Dataset/pipeline atualizado ({saved_sig} -> {self.signature}). "
+                f"Dataset/pipeline atualizado ({saved_sig} -> {self.signature}). "
                 f"Iniciando stream limpo do novo dataset (docs_seen acumulado={self.docs_seen:,})."
             )
             self.epoch = 0
@@ -210,7 +210,7 @@ class StatefulBatchLoader:
             try:
                 self.dataset.load_state_dict(ds_state)
             except Exception as e:
-                print(f"⚠️ Não foi possível restaurar cursor do stream ({e}); seguindo do início do shuffle.")
+                print(f"Não foi possível restaurar cursor do stream ({e}); seguindo do início do shuffle.")
         self._iterator = None
 
 
@@ -285,7 +285,7 @@ val_loader = StatefulBatchLoader(
 
 print(f"Carregando {NUM_VAL_BATCHES} batches fixos de validação em memória...")
 val_batches_fixos = [next(val_loader) for _ in range(NUM_VAL_BATCHES)]
-print(f"✅ Validação pronta ({len(val_batches_fixos)} batches de {min(BATCH_SIZE, 8)}x{CONTEXT_LENGTH} tokens, zero leakage!).")
+print(f"Validação pronta ({len(val_batches_fixos)} batches de {min(BATCH_SIZE, 8)}x{CONTEXT_LENGTH} tokens, zero leakage!).")
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 use_bf16 = torch.cuda.is_bf16_supported() if device.type == "cuda" else False
@@ -481,7 +481,7 @@ def carregar_otimizador_compativel(opt, model, opt_state_dict):
             cursor += n_p
 
         opt.load_state_dict({"state": migrated_state, "param_groups": new_groups_sd})
-        print(f"✅ Estado do AdamW migrado (1 -> 2 grupos) preservando {len(migrated_state)} tensores de momento!")
+        print(f"Estado do AdamW migrado (1 -> 2 grupos) preservando {len(migrated_state)} tensores de momento!")
     else:
         raise ValueError(f"Número inesperado de grupos no checkpoint: {len(old_groups)}")
 
@@ -519,7 +519,7 @@ if os.path.exists(backup_path):
         else:
             lr_anterior = LR_PEAK
             if saved_opt_kind != "torch_fp32":
-                print(f"🔄 Checkpoint veio do Kaggle ({saved_opt_kind}): pesos 100% restaurados, iniciando AdamW FP32 limpo!")
+                print(f"Checkpoint veio do Kaggle ({saved_opt_kind}): pesos 100% restaurados, iniciando AdamW FP32 limpo!")
 
         wsd_meta = ckpt.get("wsd_meta")
         if isinstance(wsd_meta, dict) and "rewarmup_start_step" in wsd_meta:
@@ -529,7 +529,7 @@ if os.path.exists(backup_path):
             rewarmup_start_step = start_step
             rewarmup_start_lr = min(lr_anterior, LR_PEAK)
             print(
-                f"🔄 Transição WSD ativada: re-warmup suave de {rewarmup_start_lr:.2e} -> {LR_PEAK:.2e} "
+                f"Transição WSD ativada: re-warmup suave de {rewarmup_start_lr:.2e} -> {LR_PEAK:.2e} "
                 f"nos steps {start_step:,}..{start_step + REWARMUP_STEPS:,}, depois estável até {DECAY_START_STEP:,}!"
             )
 
@@ -554,7 +554,7 @@ if os.path.exists(backup_path):
     if device.type == "cuda":
         torch.cuda.empty_cache()
 else:
-    print(f"⚠️ Nenhum backup encontrado em {backup_path}. Iniciando do zero (step 0).")
+    print(f"Nenhum backup encontrado em {backup_path}. Iniciando do zero (step 0).")
 
 for g in optimizer.param_groups:
     g["initial_lr"] = LR_PEAK
@@ -659,7 +659,7 @@ prefetcher = AsyncBatchPrefetcher(train_loader, prefetch=4, pin_mem=(device.type
 prefetcher.start()
 
 print(
-    f"\n🚀 Iniciando Treinamento W.A.R. (FineWeb-Edu + WSD): step {start_step + 1:,}/{TOTAL_STEPS:,} "
+    f"\nIniciando Treinamento W.A.R. (FineWeb-Edu + WSD): step {start_step + 1:,}/{TOTAL_STEPS:,} "
     f"({start_step * TOKENS_PER_STEP / 1e9:.2f}B -> {TOTAL_STEPS * TOKENS_PER_STEP / 1e9:.2f}B tokens | "
     f"LR pico={LR_PEAK:.1e}, decay {DECAY_START_STEP:,}->{TOTAL_STEPS:,} até {LR_MIN:.1e})!"
 )
@@ -685,7 +685,7 @@ try:
 
         loss_media = (accum_loss_t / GRAD_ACCUM_STEPS).item()
         if not math.isfinite(loss_media):
-            print(f"⚠️ Step {step:,}: loss NaN/Inf detectada — pulando atualização para proteger os pesos!")
+            print(f"Step {step:,}: loss NaN/Inf detectada — pulando atualização para proteger os pesos!")
             optimizer.zero_grad(set_to_none=True)
             continue
 
@@ -717,7 +717,7 @@ try:
             print(f"--> Backup completo + versão leve BF16 (1.6 GB) enviados para a Modal (Step {step:,})!")
 
 except KeyboardInterrupt:
-    print(f"\n⏸️ Interrompido manualmente no step {step:,}. Salvando backup antes de encerrar...")
+    print(f"\nInterrompido manualmente no step {step:,}. Salvando backup antes de encerrar...")
     if step != ultimo_step_salvo:
         salvar_checkpoint_completo(step, val_perda=ultimo_val_loss)
         ultimo_step_salvo = step
@@ -756,4 +756,4 @@ subir_para_modal_async(
 if upload_thread is not None and upload_thread.is_alive():
     upload_thread.join()
 
-print("✅ Tudo salvo no SSD do Colab e sincronizado no Volume war-pesos da Modal!")
+print("Tudo salvo no SSD do Colab e sincronizado no Volume war-pesos da Modal!")

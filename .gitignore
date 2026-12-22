@@ -1,0 +1,13 @@
+# Binarios compilados e pesos pesados (>100 MB)
+*.pt
+*.bin
+*.so
+*.o
+engine/war_bench
+
+# Ambientes e cache Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.ipynb_checkpoints/

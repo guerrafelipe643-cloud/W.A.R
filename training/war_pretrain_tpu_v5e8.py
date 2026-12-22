@@ -250,7 +250,7 @@ class StatefulBatchLoader:
         if saved_sig != self.signature:
             if self.rank == 0:
                 self.log_fn(
-                    f"ℹ️ Dataset/pipeline atualizado ({saved_sig} -> {self.signature}). "
+                    f"Dataset/pipeline atualizado ({saved_sig} -> {self.signature}). "
                     f"Iniciando stream limpo (docs_seen acumulado={self.docs_seen:,})."
                 )
             self.epoch = 0
@@ -268,7 +268,7 @@ class StatefulBatchLoader:
                 self.dataset.load_state_dict(ds_state)
             except Exception as e:
                 if self.rank == 0:
-                    self.log_fn(f"⚠️ Não foi possível restaurar cursor do stream ({e}); seguindo do início.")
+                    self.log_fn(f"Não foi possível restaurar cursor do stream ({e}); seguindo do início.")
         self._iterator = None
 
 
@@ -754,7 +754,7 @@ def baixar_backup_modal_se_preciso(log_fn=print):
     if not ENABLE_MODAL_SYNC or os.path.exists(backup_path):
         return
     os.makedirs(SAVE_DIR, exist_ok=True)
-    log_fn(f"☁️ Baixando último backup do Volume Modal '{MODAL_VOLUME_NAME}'...")
+    log_fn(f"Baixando último backup do Volume Modal '{MODAL_VOLUME_NAME}'...")
     t0 = time.time()
     res = subprocess.run(
         [sys.executable, "-m", "modal", "volume", "get", "--force", MODAL_VOLUME_NAME, "WAR_receptor_novo_backup.pt", backup_path],
@@ -763,9 +763,9 @@ def baixar_backup_modal_se_preciso(log_fn=print):
     )
     if res.returncode == 0 and os.path.exists(backup_path):
         gb = os.path.getsize(backup_path) / (1024 ** 3)
-        log_fn(f"✅ Backup baixado da Modal ({gb:.2f} GB) em {time.time() - t0:.1f}s!")
+        log_fn(f"Backup baixado da Modal ({gb:.2f} GB) em {time.time() - t0:.1f}s!")
     else:
-        log_fn(f"⚠️ Não encontrei WAR_receptor_novo_backup.pt na Modal ({res.stderr.strip()}).")
+        log_fn(f"Não encontrei WAR_receptor_novo_backup.pt na Modal ({res.stderr.strip()}).")
         log_fn("   Tentando baixar WAR_receptor_infer_bf16.pt (pesos leves)...")
         res2 = subprocess.run(
             [sys.executable, "-m", "modal", "volume", "get", "--force", MODAL_VOLUME_NAME, "WAR_receptor_infer_bf16.pt", backup_path],
@@ -774,9 +774,9 @@ def baixar_backup_modal_se_preciso(log_fn=print):
         )
         if res2.returncode == 0 and os.path.exists(backup_path):
             gb = os.path.getsize(backup_path) / (1024 ** 3)
-            log_fn(f"✅ Pesos BF16 baixados da Modal ({gb:.2f} GB)!")
+            log_fn(f"Pesos BF16 baixados da Modal ({gb:.2f} GB)!")
         else:
-            log_fn("⚠️ Nenhum checkpoint encontrado na Modal. Iniciando do zero (step 0)!")
+            log_fn("Nenhum checkpoint encontrado na Modal. Iniciando do zero (step 0)!")
 
 
 class ModalAsyncUploader:
@@ -786,7 +786,7 @@ class ModalAsyncUploader:
 
     def wait(self):
         if self._thread is not None and self._thread.is_alive():
-            self.log_fn("⏳ Aguardando upload anterior para a Modal finalizar...")
+            self.log_fn("Aguardando upload anterior para a Modal finalizar...")
             self._thread.join()
 
     def upload_async(self, arquivos_pares, esperar_anterior=True):
@@ -805,9 +805,9 @@ class ModalAsyncUploader:
                 )
                 if res.returncode == 0:
                     size_gb = os.path.getsize(caminho_local) / (1024 ** 3)
-                    self.log_fn(f"☁️ Modal sync OK: {nome_no_volume} ({size_gb:.2f} GB) em {time.time() - t0:.1f}s!")
+                    self.log_fn(f"Modal sync OK: {nome_no_volume} ({size_gb:.2f} GB) em {time.time() - t0:.1f}s!")
                 else:
-                    self.log_fn(f"⚠️ Erro ao enviar {nome_no_volume} para a Modal:\n{res.stderr.strip()}")
+                    self.log_fn(f"Erro ao enviar {nome_no_volume} para a Modal:\n{res.stderr.strip()}")
 
         self._thread = threading.Thread(target=_worker, daemon=False)
         self._thread.start()
@@ -866,7 +866,7 @@ def train_worker(index):
     compute_dtype = torch.bfloat16 if HAS_XLA else torch.float32
 
     log("=" * 72)
-    log(f"🚀 W.A.R. 800M — Kaggle TPU v5e-8 Edition | Chips: {world_size}x ({device})")
+    log(f"W.A.R. 800M — Kaggle TPU v5e-8 Edition | Chips: {world_size}x ({device})")
     log(
         f"   Compute: {compute_dtype} nativo | Otimizador: ShardedAdamW ZeRO-1 FP32-Master "
         f"| GradCkpt: {'ON' if USE_GRAD_CKPT else 'OFF'} | Chunked CE: {CE_CHUNK_SIZE}"
@@ -925,7 +925,7 @@ def train_worker(index):
     ]
     del val_loader_all, my_val_seqs
     xla_rendezvous("val_ready")
-    log("✅ Validação distribuída pronta (zero leakage, 100% comparável ao Colab e à T4!).")
+    log("Validação distribuída pronta (zero leakage, 100% comparável ao Colab e à T4!).")
 
     log("\nInicializando modelo W.A.R. 800M + ShardedAdamW ZeRO-1...")
     raw_gpt = GPT(
@@ -974,10 +974,10 @@ def train_worker(index):
                             optimizer_restaurado = True
                         except Exception as e:
                             if is_main:
-                                log(f"⚠️ Não foi possível restaurar momentos ({e}); usando micro-warmup.")
+                                log(f"Não foi possível restaurar momentos ({e}); usando micro-warmup.")
                     elif "optimizer_state_dict" in ckpt and is_main:
                         log(
-                            f"🔄 Migrando otimizador ({saved_opt_kind} -> xla_zero1_fp32/torch_fp32): "
+                            f"Migrando otimizador ({saved_opt_kind} -> xla_zero1_fp32/torch_fp32): "
                             f"pesos 100% preservados + micro-warmup suave de {OPT_RESET_WARMUP} steps!"
                         )
 
@@ -1001,12 +1001,12 @@ def train_worker(index):
             xla_rendezvous(f"load_wave_{wave}")
 
         log(
-            f"✅ Modelo restaurado nos {world_size} chips no step {start_step:,} "
+            f"Modelo restaurado nos {world_size} chips no step {start_step:,} "
             f"(~{start_step * TOKENS_PER_STEP / 1e9:.2f}B tokens | "
             f"{'momentos AdamW restaurados' if optimizer_restaurado else f'micro-warmup {OPT_RESET_WARMUP} steps'})."
         )
     else:
-        log("⚠️ Nenhum backup encontrado! Iniciando do zero (step 0).")
+        log("Nenhum backup encontrado! Iniciando do zero (step 0).")
 
     uploader = ModalAsyncUploader(log_fn=log) if is_main else None
 
@@ -1050,7 +1050,7 @@ def train_worker(index):
             tmp_infer = f"{infer_bf16_path}.tmp"
             torch.save(payload_infer, tmp_infer)
             os.replace(tmp_infer, infer_bf16_path)
-            log(f"💾 Checkpoints gravados localmente em {time.time() - t_sv:.1f}s!")
+            log(f"Checkpoints gravados localmente em {time.time() - t_sv:.1f}s!")
 
             del payload, payload_infer, modelo_limpo, opt_sd
             gc.collect()
@@ -1081,11 +1081,11 @@ def train_worker(index):
     steps_in_window = 0
 
     log(
-        f"\n🚀 Iniciando W.A.R. na TPU v5e-8: step {start_step + 1:,}/{TOTAL_STEPS:,} "
+        f"\nIniciando W.A.R. na TPU v5e-8: step {start_step + 1:,}/{TOTAL_STEPS:,} "
         f"({start_step * TOKENS_PER_STEP / 1e9:.2f}B -> {TOTAL_STEPS * TOKENS_PER_STEP / 1e9:.2f}B tokens | "
         f"LR pico={LR_PEAK:.1e}, decay {DECAY_START_STEP:,}->{TOTAL_STEPS:,} até {LR_MIN:.1e})!"
     )
-    log("⏳ Nota: o 1º step compila os 2 grafos XLA (~30-90s); depois a TPU dispara em velocidade máxima!\n")
+    log("Nota: o 1º step compila os 2 grafos XLA (~30-90s); depois a TPU dispara em velocidade máxima!\n")
 
     raw_gpt.train()
 
@@ -1132,7 +1132,7 @@ def train_worker(index):
 
                 train_steps.append(step)
                 losses.append(loss_media)
-                warn = " [⚠️ NaN/Inf ignorado]" if not math.isfinite(loss_media) else ""
+                warn = " [NaN/Inf ignorado]" if not math.isfinite(loss_media) else ""
                 log(
                     f"Step {step:,}/{TOTAL_STEPS:,} ({tokens_b:.3f}B tok) | Loss: {loss_media:.4f} | "
                     f"GradNorm: {grad_norm:.2f} | LR: {lr_atual:.2e} | {tok_s:,.0f} tok/s | "
@@ -1166,9 +1166,9 @@ def train_worker(index):
                 if stop_t.item() >= 0.5:
                     if is_main:
                         if elapsed_h >= MAX_SESSION_HOURS:
-                            log(f"\n⏰ Limite seguro de {MAX_SESSION_HOURS:.1f}h atingido! Encerrando e sincronizando...")
+                            log(f"\nLimite seguro de {MAX_SESSION_HOURS:.1f}h atingido! Encerrando e sincronizando...")
                         else:
-                            log(f"\n⏸️ Sinal de parada recebido no step {step:,}! Encerrando e sincronizando...")
+                            log(f"\nSinal de parada recebido no step {step:,}! Encerrando e sincronizando...")
                     break
     finally:
         prefetcher.stop()
@@ -1200,7 +1200,7 @@ def train_worker(index):
             plt.savefig(plot_path, dpi=150, bbox_inches="tight")
             uploader.upload_async([(plot_path, os.path.basename(plot_path))])
             uploader.wait()
-        log("✅ Tudo salvo e sincronizado no Volume war-pesos da Modal!")
+        log("Tudo salvo e sincronizado no Volume war-pesos da Modal!")
 
     xla_rendezvous("all_done")
 
@@ -1212,7 +1212,7 @@ def main():
         os.remove(STOP_FLAG_FILE)
 
     def _handle_stop(signum, frame):
-        print(f"\n⏸️ Sinal {signum} recebido — criando flag de parada limpa para os 8 chips TPU...", flush=True)
+        print(f"\nSinal {signum} recebido — criando flag de parada limpa para os 8 chips TPU...", flush=True)
         try:
             with open(STOP_FLAG_FILE, "w", encoding="utf-8") as f:
                 f.write(str(signum))
@@ -1223,17 +1223,17 @@ def main():
     signal.signal(signal.SIGINT, _handle_stop)
 
     baixar_backup_modal_se_preciso(log_fn=lambda m: print(m, flush=True))
-    print("📦 Pré-carregando tokenizador Qwen2.5-1.5B no cache local...", flush=True)
+    print("Pré-carregando tokenizador Qwen2.5-1.5B no cache local...", flush=True)
     AutoTokenizer.from_pretrained("Qwen/Qwen2.5-1.5B", use_fast=True)
 
     if HAS_XLA:
-        print("🚀 Lançando workers PyTorch/XLA em todos os chips da TPU v5e-8...", flush=True)
+        print("Lançando workers PyTorch/XLA em todos os chips da TPU v5e-8...", flush=True)
         if hasattr(torch_xla, "launch"):
             torch_xla.launch(train_worker, args=())
         else:
             xmp.spawn(train_worker, args=(), nprocs=None)
     else:
-        print("ℹ️ torch_xla não instalado neste ambiente; executando worker único em CPU.", flush=True)
+        print("torch_xla não instalado neste ambiente; executando worker único em CPU.", flush=True)
         train_worker(0)
 
 

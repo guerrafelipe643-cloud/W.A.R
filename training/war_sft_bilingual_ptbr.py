@@ -201,10 +201,10 @@ else:
     PT_MICRO_BATCH, PT_GRAD_ACCUM = 2, 32
     SFT_MICRO_BATCH, SFT_GRAD_ACCUM = 2, 16
 
-print(f"🇧🇷 W.A.R. Bilíngue Colab | GPU: {gpu_name} ({gpu_vram_gb:.1f} GB) | Modo: {ACTIVE_MODE.upper()}")
-print(f"📁 Pasta de checkpoints: {SAVE_DIR}")
+print(f"W.A.R. Bilíngue Colab | GPU: {gpu_name} ({gpu_vram_gb:.1f} GB) | Modo: {ACTIVE_MODE.upper()}")
+print(f"Pasta de checkpoints: {SAVE_DIR}")
 print(
-    f"⚙️  Fase 1 (Pretrain 70% PT / 30% EN): {PT_PRETRAIN_STEPS} steps x {PT_MICRO_BATCH * PT_GRAD_ACCUM * PT_SEQ_LEN:,} tok/step | "
+    f"Fase 1 (Pretrain 70% PT / 30% EN): {PT_PRETRAIN_STEPS} steps x {PT_MICRO_BATCH * PT_GRAD_ACCUM * PT_SEQ_LEN:,} tok/step | "
     f"Fase 2 (SFT Multi-Turno): {PT_SFT_STEPS} steps x {SFT_MICRO_BATCH * SFT_GRAD_ACCUM} conv/step"
 )
 
@@ -212,7 +212,7 @@ SKIP_PHASE1_RESUME = RESUME_IF_EXISTS and os.path.exists(PT_BASE_OUT_PATH) and P
 
 if SKIP_PHASE1_RESUME:
     LOAD_CKPT_PATH = PT_BASE_OUT_PATH
-    print(f"♻️ Resume ativo! Fase 1 já existe em {PT_BASE_OUT_PATH} — pulando direto para a Fase 2 (SFT)!")
+    print(f"Resume ativo! Fase 1 já existe em {PT_BASE_OUT_PATH} — pulando direto para a Fase 2 (SFT)!")
 else:
     LOAD_CKPT_PATH = BASE_CKPT_PATH
     if not os.path.exists(LOAD_CKPT_PATH):
@@ -220,7 +220,7 @@ else:
         if os.path.exists(fallback_backup):
             LOAD_CKPT_PATH = fallback_backup
         elif ENABLE_MODAL_DOWNLOAD:
-            print(f"☁️ Baixando {MODAL_BASE_FILE} da Modal ({MODAL_VOLUME_NAME})...")
+            print(f"Baixando {MODAL_BASE_FILE} da Modal ({MODAL_VOLUME_NAME})...")
             res = subprocess.run(
                 ["modal", "volume", "get", "--force", MODAL_VOLUME_NAME, MODAL_BASE_FILE, LOAD_CKPT_PATH],
                 capture_output=True,
@@ -246,7 +246,7 @@ ROLE_HEADER_IDS = {
 }
 
 assert IM_START_ID < VOCAB_SIZE and IM_END_ID < VOCAB_SIZE, "Tokens ChatML fora do vocabulário!"
-print(f"🔤 Vocab: {VOCAB_SIZE} | EOS={EOS_ID} | <|im_start|>={IM_START_ID} | <|im_end|>={IM_END_ID}")
+print(f"Vocab: {VOCAB_SIZE} | EOS={EOS_ID} | <|im_start|>={IM_START_ID} | <|im_end|>={IM_END_ID}")
 
 D_MODEL = 1536
 N_HEADS = 12
@@ -432,7 +432,7 @@ def inicializar_tokens_chatml(model):
         eos_emb = model.token_emb.weight[EOS_ID].float().clone()
         model.token_emb.weight[IM_START_ID].copy_(mean_emb.to(model.token_emb.weight.dtype))
         model.token_emb.weight[IM_END_ID].copy_(eos_emb.to(model.token_emb.weight.dtype))
-    print("✨ Tokens <|im_start|> e <|im_end|> inicializados para ChatML.")
+    print("Tokens <|im_start|> e <|im_end|> inicializados para ChatML.")
 
 
 def aplicar_lora(model, r=LORA_R, alpha=LORA_ALPHA, dropout=LORA_DROPOUT, base_dtype=amp_dtype, train_chatml_tokens=False):
@@ -510,19 +510,19 @@ def salvar_bf16(model, out_path, extra_meta):
     tmp = out_path + ".tmp"
     torch.save(payload, tmp)
     os.replace(tmp, out_path)
-    print(f"💾 Salvo: {out_path} ({os.path.getsize(out_path) / 1e9:.2f} GB)")
+    print(f"Salvo: {out_path} ({os.path.getsize(out_path) / 1e9:.2f} GB)")
 
 
 def upload_modal(local_path):
     if not ENABLE_MODAL_UPLOAD:
         return
     remote_name = f"/{os.path.basename(local_path)}"
-    print(f"☁️ Subindo {remote_name} para o volume Modal '{MODAL_VOLUME_NAME}'...")
+    print(f"Subindo {remote_name} para o volume Modal '{MODAL_VOLUME_NAME}'...")
     res = subprocess.run(
         ["modal", "volume", "put", "-f", MODAL_VOLUME_NAME, local_path, remote_name],
         capture_output=True, text=True,
     )
-    print("☁️ Modal upload OK!" if res.returncode == 0 else f"⚠️ Erro upload Modal: {res.stderr}")
+    print("Modal upload OK!" if res.returncode == 0 else f"Erro upload Modal: {res.stderr}")
 
 
 def criar_adamw(model, lr, weight_decay):
@@ -555,13 +555,13 @@ def safe_next(it_box, stream):
             it_box[0] = iter(stream)
             return next(it_box[0])
         except Exception as e:
-            print(f"⚠️ Oscilação no streaming HF (tentativa {tentativa + 1}/5): {e}")
+            print(f"Oscilação no streaming HF (tentativa {tentativa + 1}/5): {e}")
             time.sleep(2.0 * (tentativa + 1))
             it_box[0] = iter(stream)
     return next(it_box[0])
 
 
-print(f"\n📦 Carregando checkpoint: {LOAD_CKPT_PATH}")
+print(f"\nCarregando checkpoint: {LOAD_CKPT_PATH}")
 ckpt = torch.load(LOAD_CKPT_PATH, map_location="cpu", weights_only=False)
 base_step = int(ckpt.get("step", 0)) if isinstance(ckpt, dict) else 0
 prev_pt_steps = int(ckpt.get("pt_pretrain_steps", 0)) if isinstance(ckpt, dict) else 0
@@ -575,7 +575,7 @@ gpt.lm_head.weight = gpt.token_emb.weight
 del ckpt, sd
 gc.collect()
 gpt = gpt.to(device)
-print(f"✅ W.A.R. carregado! Base Step: {base_step:,} | PT Pretrain prévio: {prev_pt_steps:,}")
+print(f"W.A.R. carregado! Base Step: {base_step:,} | PT Pretrain prévio: {prev_pt_steps:,}")
 
 
 def codificar_conversa_chatml(messages, max_seq_len=SFT_MAX_SEQ_LEN, system_prompt=None):
@@ -685,7 +685,7 @@ def gerar_resposta(model, prompt_ou_historico, modo="chatml", max_tokens=120, te
     return tokenizer.decode(generated, skip_special_tokens=True).strip()
 
 
-print("\n📸 Snapshot ANTES do treino bilíngue:")
+print("\nSnapshot ANTES do treino bilíngue:")
 respostas_antes = {}
 for p in TEST_PROMPTS_PT:
     ans = gerar_resposta(gpt, p, modo="raw", max_tokens=60, temperature=0.25)
@@ -697,7 +697,7 @@ pt_val_steps, pt_val_losses, en_val_losses = [], [], []
 
 if PT_PRETRAIN_STEPS > 0 and not SKIP_PHASE1_RESUME:
     print("\n" + "=" * 68)
-    print("🇧🇷 FASE 1: Mini Pré-treino Bilíngue (FineWeb-2 por_Latn 70% + EN 30%)")
+    print("FASE 1: Mini Pré-treino Bilíngue (FineWeb-2 por_Latn 70% + EN 30%)")
     print("=" * 68)
 
     pt_stream_raw = load_dataset("HuggingFaceFW/fineweb-2", name="por_Latn", split="train", streaming=True)
@@ -770,7 +770,7 @@ if PT_PRETRAIN_STEPS > 0 and not SKIP_PHASE1_RESUME:
     pt_val_losses.append(v_pt0)
     en_val_losses.append(v_en0)
     print(
-        f"📊 Val Loss inicial (step 0) | PT-BR: {v_pt0:.4f} (PPL {math.exp(min(v_pt0, 20)):.2f}) | "
+        f"Val Loss inicial (step 0) | PT-BR: {v_pt0:.4f} (PPL {math.exp(min(v_pt0, 20)):.2f}) | "
         f"EN: {v_en0:.4f} (PPL {math.exp(min(v_en0, 20)):.2f})"
     )
 
@@ -842,7 +842,7 @@ if PT_PRETRAIN_STEPS > 0 and not SKIP_PHASE1_RESUME:
                     },
                 )
     except KeyboardInterrupt:
-        print(f"\n⏸️ Fase 1 interrompida no step {step}. Salvando e seguindo para a Fase 2 (SFT)!")
+        print(f"\nFase 1 interrompida no step {step}. Salvando e seguindo para a Fase 2 (SFT)!")
 
     del opt_pt, scaler_pt
     gc.collect()
@@ -866,13 +866,13 @@ if PT_PRETRAIN_STEPS > 0 and not SKIP_PHASE1_RESUME:
     upload_modal(PT_BASE_OUT_PATH)
 
 print("\n" + "=" * 68)
-print("💬 FASE 2: SFT Bilíngue Multi-Turno (Canarim-PTBR 70% + smol-smoltalk 30%)")
+print("FASE 2: SFT Bilíngue Multi-Turno (Canarim-PTBR 70% + smol-smoltalk 30%)")
 print("=" * 68)
 
 if base_chat_format != "chatml":
     inicializar_tokens_chatml(gpt)
 else:
-    print("ℹ️ Checkpoint já é ChatML — preservando embeddings de <|im_start|> e <|im_end|>.")
+    print("Checkpoint já é ChatML — preservando embeddings de <|im_start|> e <|im_end|>.")
 
 gpt.use_grad_ckpt = True
 if ACTIVE_MODE == "lora":
@@ -884,7 +884,7 @@ try:
     pt_sft_repo = "dominguesm/Canarim-Instruct-PTBR-Dataset"
     pt_sft_raw = load_dataset(pt_sft_repo, split="train", streaming=True)
 except Exception as e:
-    print(f"⚠️ Fallback para alpaca-data-pt-br ({e})")
+    print(f"Fallback para alpaca-data-pt-br ({e})")
     pt_sft_repo = "dominguesm/alpaca-data-pt-br"
     pt_sft_raw = load_dataset(pt_sft_repo, split="train", streaming=True)
 
@@ -923,7 +923,7 @@ sft_val_en_batches = [
     for i in range(0, len(sft_val_en), SFT_MICRO_BATCH)
 ]
 print(
-    f"✅ Dataset PT-BR: {pt_sft_repo} | Validação: {len(sft_val_pt)} PT-BR + {len(sft_val_en)} EN"
+    f"Dataset PT-BR: {pt_sft_repo} | Validação: {len(sft_val_pt)} PT-BR + {len(sft_val_en)} EN"
 )
 
 identity_enc = []
@@ -1004,7 +1004,7 @@ sft_val_steps = [0]
 sft_val_pt_losses = [avaliar_sft(sft_val_pt_batches)]
 sft_val_en_losses = [avaliar_sft(sft_val_en_batches)]
 print(
-    f"📊 SFT Val Loss inicial | PT-BR: {sft_val_pt_losses[0]:.4f} (PPL {math.exp(min(sft_val_pt_losses[0], 20)):.2f}) | "
+    f"SFT Val Loss inicial | PT-BR: {sft_val_pt_losses[0]:.4f} (PPL {math.exp(min(sft_val_pt_losses[0], 20)):.2f}) | "
     f"EN: {sft_val_en_losses[0]:.4f} (PPL {math.exp(min(sft_val_en_losses[0], 20)):.2f})"
 )
 
@@ -1079,7 +1079,7 @@ try:
                 },
             )
 except KeyboardInterrupt:
-    print(f"\n⏸️ Fase 2 interrompida no step {step}. Salvando o modelo atual!")
+    print(f"\nFase 2 interrompida no step {step}. Salvando o modelo atual!")
 
 gpt.eval()
 gpt.use_grad_ckpt = False
@@ -1134,7 +1134,7 @@ plt.savefig(PLOT_PATH, dpi=150, bbox_inches="tight")
 plt.show()
 
 print("\n" + "=" * 70)
-print("🇧🇷 COMPARAÇÃO: W.A.R. BASE (EN) vs W.A.R. BILÍNGUE (PT-BR + EN)")
+print("COMPARAÇÃO: W.A.R. BASE (EN) vs W.A.R. BILÍNGUE (PT-BR + EN)")
 print("=" * 70)
 for p in TEST_PROMPTS_PT:
     depois = gerar_resposta(gpt, p, modo="chatml", max_tokens=120, temperature=0.25)
@@ -1142,7 +1142,7 @@ for p in TEST_PROMPTS_PT:
     print(f"  [ANTES]:  {respostas_antes[p]}")
     print(f"  [DEPOIS]: {depois}")
 
-print("\n🧪 Teste Multi-Turno 1 (PT-BR + identidade no Turno 3):")
+print("\nTeste Multi-Turno 1 (PT-BR + identidade no Turno 3):")
 mt_pt = [{"role": "system", "content": SYSTEM_PROMPT_PT}]
 for q in ["Qual é a capital do Japão?", "E qual é a do Brasil?", "Quem é você?"]:
     mt_pt.append({"role": "user", "content": q})
@@ -1150,7 +1150,7 @@ for q in ["Qual é a capital do Japão?", "E qual é a do Brasil?", "Quem é voc
     mt_pt.append({"role": "assistant", "content": r})
     print(f"  Você: {q}\n  W.A.R.: {r}")
 
-print("\n🧪 Teste Multi-Turno 2 (Troca de idioma EN -> PT -> EN):")
+print("\nTeste Multi-Turno 2 (Troca de idioma EN -> PT -> EN):")
 mt_bi = [{"role": "system", "content": SYSTEM_PROMPT_EN}]
 for q in ["What is the capital of France?", "E qual é a capital do Japão?", "Who are you?"]:
     mt_bi.append({"role": "user", "content": q})
@@ -1158,7 +1158,7 @@ for q in ["What is the capital of France?", "E qual é a capital do Japão?", "W
     mt_bi.append({"role": "assistant", "content": r})
     print(f"  User: {q}\n  W.A.R.: {r}")
 
-print("\n💬 Chat interativo Bilíngue com o W.A.R. (/reset | /temp <n> | /greedy | /quit):")
+print("\nChat interativo Bilíngue com o W.A.R. (/reset | /temp <n> | /greedy | /quit):")
 historico = [{"role": "system", "content": SYSTEM_PROMPT_PT}]
 chat_temp = 0.25
 while True:
@@ -1172,15 +1172,15 @@ while True:
         break
     if user_msg.lower() == "/reset":
         historico = [{"role": "system", "content": SYSTEM_PROMPT_PT}]
-        print("🔄 Histórico zerado.")
+        print("Histórico zerado.")
         continue
     if user_msg.lower() == "/greedy":
         chat_temp = 0.25 if chat_temp == 0.0 else 0.0
-        print(f"⚙️ temperature = {chat_temp}")
+        print(f"temperature = {chat_temp}")
         continue
     if user_msg.lower().startswith("/temp "):
         chat_temp = float(user_msg.split()[1])
-        print(f"⚙️ temperature = {chat_temp}")
+        print(f"temperature = {chat_temp}")
         continue
     historico.append({"role": "user", "content": user_msg})
     resp = gerar_resposta(gpt, historico, modo="chatml", max_tokens=160, temperature=chat_temp)

@@ -23,7 +23,7 @@ def treinar_war():
     from transformers import AutoTokenizer
     from datasets import load_dataset
 
-    print("🚀 Treinando na A100...")
+    print("Treinando na A100...")
 
     torch.backends.cuda.matmul.allow_tf32 = True
     torch.backends.cudnn.allow_tf32 = True
@@ -34,9 +34,9 @@ def treinar_war():
     plot_path = f"{SAVE_DIR}/loss_grafico.png"
 
     if os.path.exists(backup_path):
-        print("👀 RADAR DA A100 NO /data:", os.listdir(SAVE_DIR))
+        print("RADAR DA A100 NO /data:", os.listdir(SAVE_DIR))
     else:
-        print("👀 RADAR DA A100 NO /data: nenhum backup encontrado ainda.")
+        print("RADAR DA A100 NO /data: nenhum backup encontrado ainda.")
 
     print("\nCarregando Tokenizador...")
     tokenizer = AutoTokenizer.from_pretrained("Qwen/Qwen2.5-1.5B", use_fast=True)
@@ -312,7 +312,7 @@ def treinar_war():
     log_steps = 0
     ultimo_val_loss = None
 
-    print(f"\n🚀 Iniciando Treinamento a partir do step {start_step + 1}/{TOTAL_STEPS:,}!")
+    print(f"\nIniciando Treinamento a partir do step {start_step + 1}/{TOTAL_STEPS:,}!")
     gpt.train()
     optimizer.zero_grad(set_to_none=True)
 
@@ -374,13 +374,13 @@ def treinar_war():
     plt.savefig(plot_path, dpi=150, bbox_inches="tight")
     volume_pesos.commit()
 
-    print("✅ Pesos finais, backup e gráfico salvos no Volume da Modal!")
+    print("Pesos finais, backup e gráfico salvos no Volume da Modal!")
 
 
 @app.local_entrypoint()
 def main():
-    print("🛸 Disparando o treino W.A.R. de forma assíncrona na A100...")
+    print("Disparando o treino W.A.R. de forma assíncrona na A100...")
     call = treinar_war.spawn()
-    print(f"✅ Função despachada! Function Call ID: {call.object_id}")
+    print(f"Função despachada! Function Call ID: {call.object_id}")
     print("O container segue rodando na nuvem mesmo se você fechar o terminal ou desligar o PC.")
     print("Para baixar os arquivos finais depois, rode o script de download ou use o CLI da Modal.")
